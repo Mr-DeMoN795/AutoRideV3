@@ -37,6 +37,27 @@ object OrderMatcher {
         return true
     }
 
+    fun isBlocked(
+        order: OrderSnapshot,
+        settings: SettingsSnapshot
+    ): Boolean {
+        for (blocked in settings.blockedLocations) {
+            val trimmedBlocked = blocked.trim()
+            if (trimmedBlocked.isNotEmpty()) {
+                val pickup = order.pickupText
+                if (pickup != null && pickup.contains(trimmedBlocked, ignoreCase = true)) {
+                    return true
+                }
+                val destination = order.destinationText
+                if (destination != null && destination.contains(trimmedBlocked, ignoreCase = true)) {
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
     fun matches(
         order: OrderSnapshot,
         settings: SettingsSnapshot
@@ -59,20 +80,6 @@ object OrderMatcher {
             val orderEta = order.etaMinutes ?: return false
             if (orderEta > timeCondition.thresholdMinutes) {
                 return false
-            }
-        }
-
-        for (blocked in settings.blockedLocations) {
-            val trimmedBlocked = blocked.trim()
-            if (trimmedBlocked.isNotEmpty()) {
-                val pickup = order.pickupText
-                if (pickup != null && pickup.contains(trimmedBlocked, ignoreCase = true)) {
-                    return false
-                }
-                val destination = order.destinationText
-                if (destination != null && destination.contains(trimmedBlocked, ignoreCase = true)) {
-                    return false
-                }
             }
         }
 

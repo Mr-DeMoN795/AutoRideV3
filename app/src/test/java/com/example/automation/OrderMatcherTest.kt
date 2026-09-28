@@ -145,11 +145,104 @@ class OrderMatcherTest {
     }
 
     // -------------------------------------------------------------------------
-    // matches() tests
+    // isBlocked() tests
     // -------------------------------------------------------------------------
 
     @Test
-    fun `13 disabled price condition passes`() {
+    fun `isBlocked returns true when pickup contains blocked location`() {
+        val settings = buildSettings(blockedLocations = setOf("Airport"))
+        val order = buildOrder(
+            pickupText = "Queen Alia Airport Terminal 1",
+            destinationText = "7th Circle"
+        )
+        assertTrue(OrderMatcher.isBlocked(order, settings))
+    }
+
+    @Test
+    fun `isBlocked returns true when destination contains blocked location`() {
+        val settings = buildSettings(blockedLocations = setOf("Zarqa"))
+        val order = buildOrder(
+            pickupText = "Amman Downtown",
+            destinationText = "New Zarqa Market"
+        )
+        assertTrue(OrderMatcher.isBlocked(order, settings))
+    }
+
+    @Test
+    fun `isBlocked matching is case-insensitive`() {
+        val settings = buildSettings(blockedLocations = setOf("airport"))
+        val order = buildOrder(
+            pickupText = "7th Circle",
+            destinationText = "QUEEN ALIA AIRPORT"
+        )
+        assertTrue(OrderMatcher.isBlocked(order, settings))
+    }
+
+    @Test
+    fun `isBlocked trims surrounding whitespace from saved blocked location`() {
+        val settings = buildSettings(blockedLocations = setOf("  Salt  "))
+        val order = buildOrder(
+            pickupText = "Amman",
+            destinationText = "Al Salt Center"
+        )
+        assertTrue(OrderMatcher.isBlocked(order, settings))
+    }
+
+    @Test
+    fun `isBlocked ignores blank blocked entries`() {
+        val settings = buildSettings(blockedLocations = setOf("   ", ""))
+        val order = buildOrder(
+            pickupText = "Amman",
+            destinationText = "Irbid"
+        )
+        assertFalse(OrderMatcher.isBlocked(order, settings))
+    }
+
+    @Test
+    fun `isBlocked returns false when locations are unrelated`() {
+        val settings = buildSettings(blockedLocations = setOf("Airport", "Zarqa"))
+        val order = buildOrder(
+            pickupText = "Mecca Mall, Amman",
+            destinationText = "Abdoun, Amman"
+        )
+        assertFalse(OrderMatcher.isBlocked(order, settings))
+    }
+
+    @Test
+    fun `isBlocked returns false when blockedLocations is empty`() {
+        val settings = buildSettings(blockedLocations = emptySet())
+        val order = buildOrder(
+            pickupText = "Airport",
+            destinationText = "Zarqa"
+        )
+        assertFalse(OrderMatcher.isBlocked(order, settings))
+    }
+
+    // -------------------------------------------------------------------------
+    // matches() tests (checks ONLY price + ETA)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `blocked location does not affect matches`() {
+        val settings = buildSettings(
+            priceEnabled = true,
+            priceComparison = PriceComparison.LESS_OR_EQUAL,
+            priceThresholdMinorUnits = 500,
+            timeThresholdMinutes = 15,
+            blockedLocations = setOf("Airport")
+        )
+        val order = buildOrder(
+            priceMinorUnits = 400,
+            etaMinutes = 10,
+            pickupText = "Airport",
+            destinationText = "7th Circle"
+        )
+        // matches() evaluates only price and ETA; isBlocked() handles locations
+        assertTrue(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `disabled price condition passes in matches`() {
         val settings = buildSettings(
             priceEnabled = false,
             priceComparison = PriceComparison.LESS_OR_EQUAL,
@@ -160,7 +253,7 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `14 price LESS_OR_EQUAL passing value returns true`() {
+    fun `price LESS_OR_EQUAL passing value returns true in matches`() {
         val settings = buildSettings(
             priceComparison = PriceComparison.LESS_OR_EQUAL,
             priceThresholdMinorUnits = 500
@@ -172,7 +265,7 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `15 price LESS_OR_EQUAL failing value returns false`() {
+    fun `price LESS_OR_EQUAL failing value returns false in matches`() {
         val settings = buildSettings(
             priceComparison = PriceComparison.LESS_OR_EQUAL,
             priceThresholdMinorUnits = 500
@@ -182,7 +275,7 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `16 price GREATER_OR_EQUAL passing value returns true`() {
+    fun `price GREATER_OR_EQUAL passing value returns true in matches`() {
         val settings = buildSettings(
             priceComparison = PriceComparison.GREATER_OR_EQUAL,
             priceThresholdMinorUnits = 300
@@ -194,7 +287,7 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `17 price GREATER_OR_EQUAL failing value returns false`() {
+    fun `price GREATER_OR_EQUAL failing value returns false in matches`() {
         val settings = buildSettings(
             priceComparison = PriceComparison.GREATER_OR_EQUAL,
             priceThresholdMinorUnits = 300
@@ -204,96 +297,43 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `18 ETA equal threshold returns true`() {
+    fun `ETA equal threshold returns true in matches`() {
         val settings = buildSettings(timeThresholdMinutes = 10)
         val order = buildOrder(etaMinutes = 10)
         assertTrue(OrderMatcher.matches(order, settings))
     }
 
     @Test
-    fun `19 ETA below threshold returns true`() {
+    fun `ETA below threshold returns true in matches`() {
         val settings = buildSettings(timeThresholdMinutes = 10)
         val order = buildOrder(etaMinutes = 7)
         assertTrue(OrderMatcher.matches(order, settings))
     }
 
     @Test
-    fun `20 ETA above threshold returns false`() {
+    fun `ETA above threshold returns false in matches`() {
         val settings = buildSettings(timeThresholdMinutes = 10)
         val order = buildOrder(etaMinutes = 11)
         assertFalse(OrderMatcher.matches(order, settings))
     }
 
     @Test
-    fun `21 blocked pickup returns false`() {
-        val settings = buildSettings(blockedLocations = setOf("Airport"))
-        val order = buildOrder(
-            pickupText = "Queen Alia Airport Terminal 1",
-            destinationText = "7th Circle"
-        )
-        assertFalse(OrderMatcher.matches(order, settings))
-    }
-
-    @Test
-    fun `22 blocked destination returns false`() {
-        val settings = buildSettings(blockedLocations = setOf("Zarqa"))
-        val order = buildOrder(
-            pickupText = "Amman Downtown",
-            destinationText = "New Zarqa Market"
-        )
-        assertFalse(OrderMatcher.matches(order, settings))
-    }
-
-    @Test
-    fun `23 blocked matching is case-insensitive`() {
-        val settings = buildSettings(blockedLocations = setOf("airport"))
-        val order = buildOrder(
-            pickupText = "7th Circle",
-            destinationText = "QUEEN ALIA AIRPORT"
-        )
-        assertFalse(OrderMatcher.matches(order, settings))
-    }
-
-    @Test
-    fun `24 surrounding whitespace in saved blocked location is trimmed`() {
-        val settings = buildSettings(blockedLocations = setOf("  Salt  "))
-        val order = buildOrder(
-            pickupText = "Amman",
-            destinationText = "Al Salt Center"
-        )
-        assertFalse(OrderMatcher.matches(order, settings))
-    }
-
-    @Test
-    fun `25 blank blocked entries are ignored`() {
-        val settings = buildSettings(blockedLocations = setOf("   ", ""))
-        val order = buildOrder(
-            pickupText = "Amman",
-            destinationText = "Irbid"
-        )
-        assertTrue(OrderMatcher.matches(order, settings))
-    }
-
-    @Test
-    fun `26 all configured conditions passing returns true`() {
+    fun `all configured price and ETA conditions passing returns true`() {
         val settings = buildSettings(
             priceEnabled = true,
             priceComparison = PriceComparison.LESS_OR_EQUAL,
             priceThresholdMinorUnits = 500,
-            timeThresholdMinutes = 15,
-            blockedLocations = setOf("Airport", "Zarqa")
+            timeThresholdMinutes = 15
         )
         val order = buildOrder(
             priceMinorUnits = 400,
-            etaMinutes = 10,
-            pickupText = "Mecca Mall, Amman",
-            destinationText = "Abdoun, Amman"
+            etaMinutes = 10
         )
         assertTrue(OrderMatcher.matches(order, settings))
     }
 
     @Test
-    fun `27 changing rejectNonMatching does not change matcher result`() {
+    fun `changing rejectNonMatching does not change matcher result`() {
         val order = buildOrder(priceMinorUnits = 400, etaMinutes = 10)
         val settingsWithReject = buildSettings(
             priceThresholdMinorUnits = 500,
@@ -309,7 +349,7 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `28 changing soundOnAccept does not change matcher result`() {
+    fun `changing soundOnAccept does not change matcher result`() {
         val order = buildOrder(priceMinorUnits = 400, etaMinutes = 10)
         val settingsSoundOn = buildSettings(
             priceThresholdMinorUnits = 500,
@@ -325,7 +365,7 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `29 changing autoOpenMap does not change matcher result`() {
+    fun `changing autoOpenMap does not change matcher result`() {
         val order = buildOrder(priceMinorUnits = 400, etaMinutes = 10)
         val settingsMapOn = buildSettings(
             priceThresholdMinorUnits = 500,
