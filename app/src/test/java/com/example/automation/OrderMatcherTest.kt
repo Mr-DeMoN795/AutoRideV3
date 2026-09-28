@@ -1,0 +1,342 @@
+package com.example.automation
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OrderMatcherTest {
+
+    private fun buildOrder(
+        provider: Provider = Provider.JEENY,
+        priceMinorUnits: Int? = 350,
+        etaMinutes: Int? = 8,
+        pickupText: String? = "7th Circle, Amman",
+        destinationText: String? = "Abdoun, Amman",
+        orderIdentity: String? = "order_123",
+        acceptAvailable: Boolean = true,
+        rejectAvailable: Boolean = true
+    ): OrderSnapshot {
+        return OrderSnapshot(
+            provider = provider,
+            priceMinorUnits = priceMinorUnits,
+            etaMinutes = etaMinutes,
+            pickupText = pickupText,
+            destinationText = destinationText,
+            orderIdentity = orderIdentity,
+            acceptAvailable = acceptAvailable,
+            rejectAvailable = rejectAvailable
+        )
+    }
+
+    private fun buildSettings(
+        providerMode: ProviderMode = ProviderMode.ALL_SUPPORTED,
+        priceEnabled: Boolean = true,
+        priceComparison: PriceComparison = PriceComparison.LESS_OR_EQUAL,
+        priceThresholdMinorUnits: Int? = 500,
+        timeThresholdMinutes: Int? = 15,
+        blockedLocations: Set<String> = emptySet(),
+        rejectNonMatching: Boolean = false,
+        soundOnAccept: Boolean = true,
+        autoOpenMap: Boolean = false
+    ): SettingsSnapshot {
+        return SettingsSnapshot(
+            providerMode = providerMode,
+            priceCondition = PriceCondition(
+                isEnabled = priceEnabled,
+                comparison = priceComparison,
+                thresholdMinorUnits = priceThresholdMinorUnits
+            ),
+            timeCondition = TimeCondition(
+                thresholdMinutes = timeThresholdMinutes
+            ),
+            blockedLocations = blockedLocations,
+            rejectNonMatching = rejectNonMatching,
+            soundOnAccept = soundOnAccept,
+            autoOpenMap = autoOpenMap
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // canEvaluate() tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `1 disabled price does not require order price`() {
+        val settings = buildSettings(priceEnabled = false, priceThresholdMinorUnits = 500)
+        val order = buildOrder(priceMinorUnits = null)
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `2 null price threshold does not require price`() {
+        val settings = buildSettings(priceEnabled = true, priceThresholdMinorUnits = null)
+        val order = buildOrder(priceMinorUnits = null)
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `3 configured price with null order price returns false`() {
+        val settings = buildSettings(priceEnabled = true, priceThresholdMinorUnits = 400)
+        val order = buildOrder(priceMinorUnits = null)
+        assertFalse(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `4 configured price with available price returns true when other required fields exist`() {
+        val settings = buildSettings(priceEnabled = true, priceThresholdMinorUnits = 400)
+        val order = buildOrder(priceMinorUnits = 350)
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `5 null ETA threshold does not require ETA`() {
+        val settings = buildSettings(timeThresholdMinutes = null)
+        val order = buildOrder(etaMinutes = null)
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `6 configured ETA with null order ETA returns false`() {
+        val settings = buildSettings(timeThresholdMinutes = 10)
+        val order = buildOrder(etaMinutes = null)
+        assertFalse(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `7 configured ETA with available ETA returns true`() {
+        val settings = buildSettings(timeThresholdMinutes = 10)
+        val order = buildOrder(etaMinutes = 7)
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `8 empty blockedLocations does not require pickup or destination`() {
+        val settings = buildSettings(blockedLocations = emptySet())
+        val order = buildOrder(pickupText = null, destinationText = null)
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `9 blank blocked-location entries do not require locations`() {
+        val settings = buildSettings(blockedLocations = setOf("   ", ""))
+        val order = buildOrder(pickupText = null, destinationText = null)
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `10 active blocked location with missing pickup returns false`() {
+        val settings = buildSettings(blockedLocations = setOf("Airport"))
+        val order = buildOrder(pickupText = null, destinationText = "Abdoun")
+        assertFalse(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `11 active blocked location with missing destination returns false`() {
+        val settings = buildSettings(blockedLocations = setOf("Airport"))
+        val order = buildOrder(pickupText = "7th Circle", destinationText = null)
+        assertFalse(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    @Test
+    fun `12 active blocked locations with both locations available returns true`() {
+        val settings = buildSettings(blockedLocations = setOf("Airport"))
+        val order = buildOrder(pickupText = "7th Circle", destinationText = "Abdoun")
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
+    }
+
+    // -------------------------------------------------------------------------
+    // matches() tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `13 disabled price condition passes`() {
+        val settings = buildSettings(
+            priceEnabled = false,
+            priceComparison = PriceComparison.LESS_OR_EQUAL,
+            priceThresholdMinorUnits = 200
+        )
+        val order = buildOrder(priceMinorUnits = 900)
+        assertTrue(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `14 price LESS_OR_EQUAL passing value returns true`() {
+        val settings = buildSettings(
+            priceComparison = PriceComparison.LESS_OR_EQUAL,
+            priceThresholdMinorUnits = 500
+        )
+        val orderEqual = buildOrder(priceMinorUnits = 500)
+        val orderBelow = buildOrder(priceMinorUnits = 450)
+        assertTrue(OrderMatcher.matches(orderEqual, settings))
+        assertTrue(OrderMatcher.matches(orderBelow, settings))
+    }
+
+    @Test
+    fun `15 price LESS_OR_EQUAL failing value returns false`() {
+        val settings = buildSettings(
+            priceComparison = PriceComparison.LESS_OR_EQUAL,
+            priceThresholdMinorUnits = 500
+        )
+        val orderAbove = buildOrder(priceMinorUnits = 501)
+        assertFalse(OrderMatcher.matches(orderAbove, settings))
+    }
+
+    @Test
+    fun `16 price GREATER_OR_EQUAL passing value returns true`() {
+        val settings = buildSettings(
+            priceComparison = PriceComparison.GREATER_OR_EQUAL,
+            priceThresholdMinorUnits = 300
+        )
+        val orderEqual = buildOrder(priceMinorUnits = 300)
+        val orderAbove = buildOrder(priceMinorUnits = 450)
+        assertTrue(OrderMatcher.matches(orderEqual, settings))
+        assertTrue(OrderMatcher.matches(orderAbove, settings))
+    }
+
+    @Test
+    fun `17 price GREATER_OR_EQUAL failing value returns false`() {
+        val settings = buildSettings(
+            priceComparison = PriceComparison.GREATER_OR_EQUAL,
+            priceThresholdMinorUnits = 300
+        )
+        val orderBelow = buildOrder(priceMinorUnits = 299)
+        assertFalse(OrderMatcher.matches(orderBelow, settings))
+    }
+
+    @Test
+    fun `18 ETA equal threshold returns true`() {
+        val settings = buildSettings(timeThresholdMinutes = 10)
+        val order = buildOrder(etaMinutes = 10)
+        assertTrue(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `19 ETA below threshold returns true`() {
+        val settings = buildSettings(timeThresholdMinutes = 10)
+        val order = buildOrder(etaMinutes = 7)
+        assertTrue(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `20 ETA above threshold returns false`() {
+        val settings = buildSettings(timeThresholdMinutes = 10)
+        val order = buildOrder(etaMinutes = 11)
+        assertFalse(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `21 blocked pickup returns false`() {
+        val settings = buildSettings(blockedLocations = setOf("Airport"))
+        val order = buildOrder(
+            pickupText = "Queen Alia Airport Terminal 1",
+            destinationText = "7th Circle"
+        )
+        assertFalse(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `22 blocked destination returns false`() {
+        val settings = buildSettings(blockedLocations = setOf("Zarqa"))
+        val order = buildOrder(
+            pickupText = "Amman Downtown",
+            destinationText = "New Zarqa Market"
+        )
+        assertFalse(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `23 blocked matching is case-insensitive`() {
+        val settings = buildSettings(blockedLocations = setOf("airport"))
+        val order = buildOrder(
+            pickupText = "7th Circle",
+            destinationText = "QUEEN ALIA AIRPORT"
+        )
+        assertFalse(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `24 surrounding whitespace in saved blocked location is trimmed`() {
+        val settings = buildSettings(blockedLocations = setOf("  Salt  "))
+        val order = buildOrder(
+            pickupText = "Amman",
+            destinationText = "Al Salt Center"
+        )
+        assertFalse(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `25 blank blocked entries are ignored`() {
+        val settings = buildSettings(blockedLocations = setOf("   ", ""))
+        val order = buildOrder(
+            pickupText = "Amman",
+            destinationText = "Irbid"
+        )
+        assertTrue(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `26 all configured conditions passing returns true`() {
+        val settings = buildSettings(
+            priceEnabled = true,
+            priceComparison = PriceComparison.LESS_OR_EQUAL,
+            priceThresholdMinorUnits = 500,
+            timeThresholdMinutes = 15,
+            blockedLocations = setOf("Airport", "Zarqa")
+        )
+        val order = buildOrder(
+            priceMinorUnits = 400,
+            etaMinutes = 10,
+            pickupText = "Mecca Mall, Amman",
+            destinationText = "Abdoun, Amman"
+        )
+        assertTrue(OrderMatcher.matches(order, settings))
+    }
+
+    @Test
+    fun `27 changing rejectNonMatching does not change matcher result`() {
+        val order = buildOrder(priceMinorUnits = 400, etaMinutes = 10)
+        val settingsWithReject = buildSettings(
+            priceThresholdMinorUnits = 500,
+            rejectNonMatching = true
+        )
+        val settingsWithoutReject = buildSettings(
+            priceThresholdMinorUnits = 500,
+            rejectNonMatching = false
+        )
+
+        assertTrue(OrderMatcher.matches(order, settingsWithReject))
+        assertTrue(OrderMatcher.matches(order, settingsWithoutReject))
+    }
+
+    @Test
+    fun `28 changing soundOnAccept does not change matcher result`() {
+        val order = buildOrder(priceMinorUnits = 400, etaMinutes = 10)
+        val settingsSoundOn = buildSettings(
+            priceThresholdMinorUnits = 500,
+            soundOnAccept = true
+        )
+        val settingsSoundOff = buildSettings(
+            priceThresholdMinorUnits = 500,
+            soundOnAccept = false
+        )
+
+        assertTrue(OrderMatcher.matches(order, settingsSoundOn))
+        assertTrue(OrderMatcher.matches(order, settingsSoundOff))
+    }
+
+    @Test
+    fun `29 changing autoOpenMap does not change matcher result`() {
+        val order = buildOrder(priceMinorUnits = 400, etaMinutes = 10)
+        val settingsMapOn = buildSettings(
+            priceThresholdMinorUnits = 500,
+            autoOpenMap = true
+        )
+        val settingsMapOff = buildSettings(
+            priceThresholdMinorUnits = 500,
+            autoOpenMap = false
+        )
+
+        assertTrue(OrderMatcher.matches(order, settingsMapOn))
+        assertTrue(OrderMatcher.matches(order, settingsMapOff))
+    }
+}
