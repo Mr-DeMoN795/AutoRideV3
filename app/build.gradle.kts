@@ -31,12 +31,6 @@ android {
       !releaseKeyPassword.isNullOrBlank()
 
   signingConfigs {
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
     if (releaseSigningAvailable) {
       create("release") {
         storeFile = releaseKeystoreFile
@@ -58,7 +52,6 @@ android {
       }
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {
