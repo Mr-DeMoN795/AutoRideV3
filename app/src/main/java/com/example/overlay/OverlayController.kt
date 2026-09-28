@@ -9,7 +9,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.CheckBox
 import android.widget.EditText
@@ -23,9 +22,8 @@ import com.example.bubble.BubbleHealth
 import com.example.R
 import com.example.service.CurrencyHelper
 
-// Owns Auto Ride 2.0's WindowManager presentation: the floating taxi bubble, conditions editor,
-// blocked-location warning, and ALL_SUPPORTED pause prompt. It contains presentation only; scanner,
-// subscription, Firebase, and automation lifecycle decisions remain outside this controller.
+// Owns the product-shell floating bubble and its local conditions editor.
+// It contains presentation and persisted UI settings only.
 //
 // The bubble close X routes through onCloseRequested to the service's explicit user-stop path.
 // Tapping the bubble opens the local conditions editor.
@@ -39,8 +37,6 @@ class OverlayController(
 
 private var bubbleView: View? = null
     private var floatingDialogView: View? = null
-    private var blockedAreaView: View? = null
-    private var activeOrderPauseView: View? = null
 
     fun showBubble() {
         // Idempotency: never stack a duplicate bubble overlay if a prior START raced with or
@@ -201,13 +197,6 @@ private fun removeBubble() {
             catch (_: Exception) { }
         }
         bubbleView = null
-    }
-
-    // Temporarily hides the floating bubble while the ALL_SUPPORTED active-order pause popup is
-    // showing. The service suppresses the bubble watchdog (HideReason.PAUSED) before calling this so
-    // the watchdog never recreates the hidden bubble until the user resumes via the popup's إكمال.
-    fun hideBubbleForPause() {
-        removeBubble()
     }
 
     // True only while a bubble view exists AND is currently attached to the window. This is the
@@ -870,355 +859,16 @@ private fun removeBubble() {
         floatingDialogView = rootLayout
     }
 
-    // True while the "Blocked Area" warning overlay is currently attached to the window.
-    fun isBlockedAreaWarningVisible(): Boolean = blockedAreaView != null
-
-    // Shows a compact, highly-visible "Blocked Area" warning above whatever app is in the
-    // foreground (including taxi apps). It is INFORMATIONAL ONLY: it never accepts/rejects/clicks
-    // the underlying order or app. `onOkay` is invoked when the user taps the Okay button, which
-    // only dismisses the warning. This reuses the existing WindowManager overlay architecture —
-    // it does not launch MainActivity and adds no foreground service.
-    //
-    // Idempotent: if a warning is already showing it is NOT replaced (prevents re-triggering on the
-    // same order from the frequent scan loop). Overlay permission is assumed checked by the caller;
-    // addView failure is swallowed so the decision still stays MANUAL without crashing.
-    fun showBlockedAreaWarning(onOkay: () -> Unit, matchedLocation: String?) {
-        if (blockedAreaView != null) return
-
-        val lang = context.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
-            .getString("app_lang", "ar") ?: "ar"
-        fun t(ar: String, en: String): String = if (lang == "ar") ar else en
-
-        val dp = { value: Float ->
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
-        }
-        val fontScale = context.resources.configuration.fontScale.coerceIn(1f, 2f)
-        val fsDp = { value: Float -> dp(value * fontScale) }
-
-        // Overlay window: centered, near the top, does not take input focus so it floats above the
-        // taxi app, but the card receives its own touches (FLAG_NOT_FOCUSABLE keeps the IME/system
-        // bars alone while still allowing taps within the window to be handled).
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-        }
-
-        val screenWidthDpF = context.resources.displayMetrics.widthPixels / context.resources.displayMetrics.density
-        val cardWidthDp = minOf(320f, screenWidthDpF - 24f)
-
-        val rootLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24f), dp(20f), dp(24f), dp(22f))
-            val bg = GradientDrawable().apply {
-                // Red warning style so it is unmistakable.
-                setColor(Color.parseColor("#C62828"))
-                cornerRadius = dp(20f).toFloat()
-            }
-            background = bg
-            elevation = dp(12f).toFloat()
-            layoutParams = LinearLayout.LayoutParams(
-                dp(cardWidthDp),
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        // Title
-        rootLayout.addView(TextView(context).apply {
-            text = t("منطقة محظورة", "Blocked Area")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10f) }
-        })
-
-        // Body message
-        rootLayout.addView(TextView(context).apply {
-            text = t(
-                "يحتوي هذا الطلب على موقع محظور.",
-                "This order contains a blocked location."
-            )
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10f) }
-        })
-
-        // Optional matched location (user-configured blocked entry, not a rider/address/ID).
-        if (!matchedLocation.isNullOrBlank()) {
-            rootLayout.addView(TextView(context).apply {
-                text = matchedLocation
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(14f) }
-            })
-        }
-
-        // Okay button (only dismisses the warning; it must never reach the taxi app underneath).
-        rootLayout.addView(TextView(context).apply {
-            text = t("حسنًا", "Okay")
-            setTextColor(Color.parseColor("#C62828"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(24f), fsDp(12f), dp(24f), fsDp(12f))
-            val btnBg = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                cornerRadius = dp(12f).toFloat()
-            }
-            background = btnBg
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onOkay() }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        })
-
-        try {
-            windowManager.addView(rootLayout, params)
-            blockedAreaView = rootLayout
-        } catch (e: Exception) {
-            // Overlay permission missing or transient failure. Never crash; the order stays MANUAL
-            // and unaccepted/unrejected. The caller logs the unavailable-warning diagnostic.
-            blockedAreaView = null
-        }
-    }
-
-    // Removes the "Blocked Area" warning, if any. Safe to call repeatedly and when not showing.
-    fun dismissBlockedAreaWarning() {
-        blockedAreaView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            }
-            blockedAreaView = null
-        }
-    }
-
-    // ALL_SUPPORTED active-order pause popup. MANUAL pause: shown only after a positively confirmed
-    // Accept while ALL_SUPPORTED is selected. While visible, the bubble is hidden (the service
-    // suppresses its watchdog first). Pressing إكمال (Complete) runs `onComplete`, which the service
-    // uses to clear the pause, dismiss this popup, restore the bubble, and resume scanning.
-    //
-    // This is informational/presentational UI only: it owns no scanner, stop, desiredRunning, or
-    // pause-state logic. It never shows for JEENY-only or PETRA_RIDE-only selections. There is no
-    // timer and no auto-dismiss — the user ends the pause by pressing إكمال.
-    fun showActiveOrderPause(providerName: String, onComplete: () -> Unit) {
-        if (activeOrderPauseView != null) return
-
-        val dp = { value: Float ->
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
-        }
-
-        val statusBarHeight: Int = run {
-            val resourceId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-            if (resourceId > 0) context.resources.getDimensionPixelSize(resourceId) else dp(24f)
-        }
-        val visualMargin = dp(16f)
-        val safeTopMargin = statusBarHeight + visualMargin
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            },
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = safeTopMargin
-        }
-
-        val screenWidthDpF = context.resources.displayMetrics.widthPixels / context.resources.displayMetrics.density
-        val cardWidthDp = minOf(320f, screenWidthDpF - 24f)
-
-        val rootLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24f), dp(20f), dp(24f), dp(22f))
-            val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#2B2C30"))
-                cornerRadius = dp(20f).toFloat()
-            }
-            background = bg
-            elevation = dp(12f).toFloat()
-            layoutParams = LinearLayout.LayoutParams(
-                dp(cardWidthDp),
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        rootLayout.setOnApplyWindowInsetsListener { v, insets ->
-            val topInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val statusBars = insets.getInsets(WindowInsets.Type.statusBars()).top
-                val cutout = insets.displayCutout?.safeInsetTop ?: 0
-                maxOf(statusBars, cutout)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val cutout = insets.displayCutout?.safeInsetTop ?: 0
-                maxOf(insets.systemWindowInsetTop, cutout)
-            } else {
-                insets.systemWindowInsetTop
-            }
-            if (topInset > 0) {
-                val newY = topInset + visualMargin
-                if (params.y != newY) {
-                    params.y = newY
-                    try {
-                        windowManager.updateViewLayout(v, params)
-                    } catch (_: Exception) {}
-                }
-            }
-            insets
-        }
-
-        // Title
-        rootLayout.addView(TextView(context).apply {
-            text = context.getString(R.string.active_order_pause_title)
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6f) }
-        })
-
-        // Line 1: "تم قبول طلب من:" / "An order was accepted from:"
-        rootLayout.addView(TextView(context).apply {
-            text = context.getString(R.string.active_order_pause_accepted_from)
-            setTextColor(Color.parseColor("#B9BBC3"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4f) }
-        })
-
-        // Provider name (the order provider that triggered the pause)
-        if (providerName.isNotBlank()) {
-            rootLayout.addView(TextView(context).apply {
-                text = providerName
-                setTextColor(Color.parseColor("#E5A823"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10f) }
-            })
-        }
-
-        // Line 2: "لن يتم قبول أي طلب آخر حتى تنتهي الرحلة الحالية."
-        rootLayout.addView(TextView(context).apply {
-            text = context.getString(R.string.active_order_pause_message)
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16f) }
-        })
-
-        // إكمال (Complete) — the ONLY way to resume. Runs the service-provided resume callback.
-        rootLayout.addView(TextView(context).apply {
-            text = context.getString(R.string.active_order_pause_complete)
-            setTextColor(Color.parseColor("#2B2C30"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(24f), dp(12f), dp(24f), dp(12f))
-            val btnBg = GradientDrawable().apply {
-                setColor(Color.parseColor("#E5A823"))
-                cornerRadius = dp(12f).toFloat()
-            }
-            background = btnBg
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onComplete() }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        })
-
-        try {
-            windowManager.addView(rootLayout, params)
-            activeOrderPauseView = rootLayout
-        } catch (e: Exception) {
-            // Overlay permission missing or transient failure. Never crash; the pause state is still
-            // active and gated even if the popup cannot be drawn.
-            activeOrderPauseView = null
-        }
-    }
-
-    fun isActiveOrderPauseVisible(): Boolean = activeOrderPauseView != null
-
-    // Removes the active-order pause popup, if any. Safe to call repeatedly and when not showing.
-    fun dismissActiveOrderPause() {
-        activeOrderPauseView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            }
-            activeOrderPauseView = null
-        }
-    }
-
-    // Detaches and clears the overlay windows managed by this controller (bubble + dialog). It
-    // does NOT stop the foreground service or clear isOverlayActive — the caller (service) owns
-    // those lifecycle/side effects.
-fun removeWindows() {
-        dismissActiveOrderPause()
-        dismissBlockedAreaWarning()
+    /** Detaches all product-shell overlay windows. */
+    fun removeWindows() {
         floatingDialogView?.let {
             try {
                 windowManager.removeView(it)
             } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
+                // Already detached.
             }
             floatingDialogView = null
         }
-        bubbleView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            }
-            bubbleView = null
-        }
+        removeBubble()
     }
 }

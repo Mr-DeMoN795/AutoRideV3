@@ -34,8 +34,8 @@ class AutoRideStyleOnlyUiTest {
 
     @Test fun `home actions delegate to existing authorities`() {
         val main = source("com/example/MainActivity.kt")
-        assertTrue(main.contains("AutoClickerService.ACTION_START_OVERLAY"))
-        assertTrue(main.contains("AutoClickerService.ACTION_STOP_OVERLAY"))
+        assertTrue(main.contains("ProductShellAccessibilityService.ACTION_START_OVERLAY"))
+        assertTrue(main.contains("ProductShellAccessibilityService.ACTION_STOP_OVERLAY"))
         assertTrue(main.contains("TaxiAppPrefs.write(context"))
         assertTrue(main.contains("putBoolean(\"sound_on_accept\""))
         assertTrue(main.contains("RejectSettings.setEnabled(context"))

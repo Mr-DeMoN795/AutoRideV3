@@ -52,7 +52,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.account.PublicAccountId
-import com.example.service.AutoClickerService
+import com.example.service.ProductShellAccessibilityService
 import com.example.service.FirebaseManager
 import com.example.service.DeviceManager
 import com.example.service.DeviceCheck
@@ -1178,11 +1178,11 @@ fun AutoClickerDashboard(
             val resolved = SubscriptionResiliencePolicy.resolveForRunningSession(
                 subscriptionState, lastAuthoritative, runningMaxKnownNow
             )
-            if (AutoClickerService.isOverlayActive &&
+            if (ProductShellAccessibilityService.isOverlayActive &&
                 resolved.status != SubscriptionStatus.ACTIVE
             ) {
-                val intent = Intent(context, AutoClickerService::class.java).apply {
-                    action = AutoClickerService.ACTION_STOP_OVERLAY
+                val intent = Intent(context, ProductShellAccessibilityService::class.java).apply {
+                    action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
                 }
                 context.startService(intent)
                 if (resolved.status == SubscriptionStatus.EXPIRED) {
@@ -1284,7 +1284,7 @@ fun AutoClickerDashboard(
     var showBatteryNativeDialog by remember { mutableStateOf(false) }
     var showOverlayNativeDialog by remember { mutableStateOf(false) }
     var showAccessibilityNativeDialog by remember { mutableStateOf(false) }
-    val isOverlayActiveState by AutoClickerService.isOverlayActiveFlow.collectAsState()
+    val isOverlayActiveState by ProductShellAccessibilityService.isOverlayActiveFlow.collectAsState()
 
     // Check permissions on screen resume / lifecycle start
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
@@ -1350,8 +1350,8 @@ fun AutoClickerDashboard(
                 },
                 onLogoutConfirmed = {
                     showFullUserProfileScreen = false
-                    context.startService(Intent(context, AutoClickerService::class.java).apply {
-                        action = AutoClickerService.ACTION_STOP_OVERLAY
+                    context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                        action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
                     })
                     FirebaseManager.logout(context)
                     onLogout()
@@ -1418,8 +1418,8 @@ fun AutoClickerDashboard(
                     } else if ((!isPriceSet && isPriceEnabled) || !isTimeSet) {
                         showConditionsDialog = true
                     } else {
-                        val action = if (isOverlayActiveState) AutoClickerService.ACTION_STOP_OVERLAY else AutoClickerService.ACTION_START_OVERLAY
-                        context.startService(Intent(context, AutoClickerService::class.java).apply { this.action = action })
+                        val action = if (isOverlayActiveState) ProductShellAccessibilityService.ACTION_STOP_OVERLAY else ProductShellAccessibilityService.ACTION_START_OVERLAY
+                        context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply { this.action = action })
                     }
                 },
                 onTaxiSelected = {
@@ -1576,15 +1576,15 @@ fun AutoClickerDashboard(
                                 } else {
                                     if (isOverlayActive) {
                                         // Stop Overlay
-                                        val intent = Intent(context, AutoClickerService::class.java).apply {
-                                            action = AutoClickerService.ACTION_STOP_OVERLAY
+                                        val intent = Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                            action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
                                         }
                                         context.startService(intent)
 Toast.makeText(context, t("تم إيقاف التطبيق", "App stopped"), Toast.LENGTH_SHORT).show()
                                     } else {
                                         // Start Overlay
-                                        val intent = Intent(context, AutoClickerService::class.java).apply {
-                                            action = AutoClickerService.ACTION_START_OVERLAY
+                                        val intent = Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                            action = ProductShellAccessibilityService.ACTION_START_OVERLAY
                                         }
                                         context.startService(intent)
 Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App started successfully"), Toast.LENGTH_SHORT).show()
@@ -2686,8 +2686,8 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                     showFullUserProfileScreen = false
                                     // Logging out must stop automation and remove the floating
                                     // bubble; the watchdog stays suppressed for LOGOUT.
-                                    val stopIntent = Intent(context, AutoClickerService::class.java).apply {
-                                        action = AutoClickerService.ACTION_STOP_OVERLAY
+                                    val stopIntent = Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                        action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
                                     }
                                     context.startService(stopIntent)
                                     FirebaseManager.logout(context)

@@ -34,18 +34,12 @@ class SubscriptionIntegrationContractTest {
         assertTrue(listener.contains("SubscriptionState.unverified()"))
     }
 
-    @Test fun `expired dialog and service use central policies`() {
+    @Test fun `expired dialog and V2 stop control use central product policies`() {
         val main = source("MainActivity.kt")
-        val service = source("service/AutoClickerService.kt")
-        val gate = source("service/AutomationEligibilityGate.kt")
         assertTrue(main.contains("SubscriptionUiPolicy.shouldShowExpiredDialog(startupSubscriptionState)"))
         assertTrue(main.contains("SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)"))
         assertTrue(main.contains("Transient UNVERIFIED never stops a running protected"))
-        assertTrue(main.contains("action = AutoClickerService.ACTION_STOP_OVERLAY"))
-        assertTrue(service.contains("AutomationEligibilityGate.canStartFromVerifiedRuntime("))
-        assertTrue(service.contains("AutomationEligibilityGate.restoreDecision("))
-        assertTrue(gate.contains("SubscriptionRuntimeState.current("))
-        assertTrue(gate.contains("SubscriptionStateStore.load("))
+        assertTrue(main.contains("action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY"))
     }
 
     // ─── CASE B wiring: the running-session stop decision must go through

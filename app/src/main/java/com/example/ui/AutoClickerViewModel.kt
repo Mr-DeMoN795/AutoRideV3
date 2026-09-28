@@ -3,15 +3,14 @@ package com.example.ui
 import android.content.Context
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
-import com.example.service.AutoClickerService
+import com.example.service.ProductShellAccessibilityService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Lightweight UI state holder for permissions.
  *
- * Scanner conditions/provider choices live in SharedPreferences snapshots consumed by the rebuilt
- * accessibility engine. The old Room-backed generic click-profile model is intentionally gone.
+ * Product settings remain in SharedPreferences. V3 automation is intentionally not implemented.
  */
 class AutoClickerViewModel : ViewModel() {
 
@@ -55,7 +54,7 @@ class AutoClickerViewModel : ViewModel() {
     }
 
     private fun isAccessibilityServiceEnabled(context: Context): Boolean {
-        val serviceName = "${context.packageName}/${AutoClickerService::class.java.name}"
+        val serviceName = "${context.packageName}/${ProductShellAccessibilityService::class.java.name}"
         val settingValue = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES

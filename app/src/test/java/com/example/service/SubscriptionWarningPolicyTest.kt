@@ -203,18 +203,6 @@ class SubscriptionWarningPolicyTest {
         )
     }
 
-    @Test
-    fun `foreground service notification channel remains intact`() {
-        val controllerSrc = readModuleFile(
-            "src/main/java/com/example/service/ForegroundServiceController.kt"
-        )
-        val serviceSrc = readModuleFile("src/main/java/com/example/service/AutoClickerService.kt")
-        assertTrue(controllerSrc.contains("taxi_clicker_channel"))
-        assertTrue(controllerSrc.contains("startForeground", ignoreCase = true))
-        assertTrue(serviceSrc.contains("ForegroundServiceController.show(this)"))
-        assertTrue(serviceSrc.contains("ForegroundServiceController.stop(this)"))
-    }
-
     // ------------------------------------------------------------------
 
     private fun readModuleFile(relativePath: String): String {

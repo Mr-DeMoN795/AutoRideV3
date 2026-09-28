@@ -1,7 +1,6 @@
 package com.example
 
 import android.app.Application
-import com.example.service.DiagnosticReporter
 import com.example.service.SimulationRemovalMigration
 import com.example.settings.RejectSettings
 
@@ -25,10 +24,6 @@ class MyApplication : Application() {
         if (TamperDetection.isAppTampered(this)) {
             handleTamperedApp()
         }
-
-        // Remote diagnostic sessions: reconcile any stale OPEN session from a previous process as
-        // UNEXPECTED_END and cache the remote on/off flag. Read-only and non-blocking.
-        DiagnosticReporter.onProcessStart(this)
 
         // Remote kill switch is validated against Firestore by MainActivity's startup check.
         // Firestore is the master switch: the local flag alone must never lock the app,

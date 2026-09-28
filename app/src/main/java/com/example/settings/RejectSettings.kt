@@ -17,7 +17,7 @@ object RejectSettings {
     private const val PREFS_NAME = "taxi_clicker_prefs"
 
     // Preference controlling the feature. Default is false (opt-in). Public so the observed
-    // ScanConfigSnapshot (Stage 3) can read the same key and the service listener can refresh.
+    // The future V3 engine will consume the same product preference when it is implemented.
     const val KEY_REJECT_NON_MATCHING_ORDERS = "reject_order_with_x"
 
     // One-time migration marker. Older versions of this app may have stored the setting as

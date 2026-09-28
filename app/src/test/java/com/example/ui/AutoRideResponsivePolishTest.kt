@@ -39,14 +39,6 @@ class AutoRideResponsivePolishTest {
         assertFalse(callback.contains("desiredRunning"))
     }
 
-    @Test fun `stopped service does not reconcile provider selection into a bubble`() {
-        val service = File("src/main/java/com/example/service/AutoClickerService.kt").readText()
-        val selectionBranch = service.substringAfter("if (key == TaxiAppPrefs.KEY_SELECTED_TAXI_APP)")
-            .substringBefore("if (key == PostAcceptNavigationPrefs.KEY_ENABLED")
-        assertTrue(selectionBranch.contains("if (isClicking)"))
-        assertTrue(selectionBranch.contains("activeOrderPauseController.reconcile()"))
-    }
-
     @Test fun `comparison controls share one style and eta stays fixed less or equal`() {
         val main = main()
         assertTrue(ui().contains("fun ComparisonChoiceButton"))

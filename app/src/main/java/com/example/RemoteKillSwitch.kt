@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
-import com.example.service.AutoClickerService
+import com.example.service.ProductShellAccessibilityService
 import com.example.service.FirebaseManager
 import com.google.firebase.firestore.FirebaseFirestore
 
@@ -64,11 +64,11 @@ object RemoteKillSwitch {
         // notification) via the service's existing stop command. Accessibility stays intact.
         try {
             context.startService(
-                Intent(context, AutoClickerService::class.java)
-                    .setAction(AutoClickerService.ACTION_STOP_OVERLAY)
+                Intent(context, ProductShellAccessibilityService::class.java)
+                    .setAction(ProductShellAccessibilityService.ACTION_STOP_OVERLAY)
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to send stop command to AutoClickerService: ${e.message}")
+            Log.e(TAG, "Failed to stop product-shell overlay: ${e.message}")
         }
 
         val intent = Intent(context, DisabledActivity::class.java).apply {
