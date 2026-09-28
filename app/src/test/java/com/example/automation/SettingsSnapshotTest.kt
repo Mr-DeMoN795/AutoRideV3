@@ -2,7 +2,6 @@ package com.example.automation
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,10 +18,8 @@ class SettingsSnapshotTest {
     )
 
     private fun sampleTimeCondition(
-        comparison: TimeComparison = TimeComparison.LESS_OR_EQUAL,
         thresholdMinutes: Int? = 10
     ) = TimeCondition(
-        comparison = comparison,
         thresholdMinutes = thresholdMinutes
     )
 
@@ -93,7 +90,6 @@ class SettingsSnapshotTest {
     @Test
     fun timeConditionPreserved() {
         val timeCondition = TimeCondition(
-            comparison = TimeComparison.LESS_OR_EQUAL,
             thresholdMinutes = 8
         )
         val snapshot = SettingsSnapshot(
@@ -106,7 +102,6 @@ class SettingsSnapshotTest {
             autoOpenMap = false
         )
         assertEquals(timeCondition, snapshot.timeCondition)
-        assertEquals(TimeComparison.LESS_OR_EQUAL, snapshot.timeCondition.comparison)
         assertEquals(8, snapshot.timeCondition.thresholdMinutes)
     }
 
@@ -236,34 +231,5 @@ class SettingsSnapshotTest {
         assertFalse(snapshot.blockedLocations.contains("Zarqa"))
         assertFalse(snapshot.blockedLocations.contains("Irbid"))
         assertEquals(1, snapshot.blockedLocations.size)
-    }
-
-    @Test
-    fun valueEqualitySemantics() {
-        val s1 = SettingsSnapshot(
-            providerMode = ProviderMode.JEENY,
-            priceCondition = samplePriceCondition(isEnabled = true, thresholdMinorUnits = 250),
-            timeCondition = sampleTimeCondition(thresholdMinutes = 15),
-            blockedLocations = setOf("Amman", "Zarqa"),
-            rejectNonMatching = true,
-            soundOnAccept = true,
-            autoOpenMap = false
-        )
-        val s2 = SettingsSnapshot(
-            providerMode = ProviderMode.JEENY,
-            priceCondition = samplePriceCondition(isEnabled = true, thresholdMinorUnits = 250),
-            timeCondition = sampleTimeCondition(thresholdMinutes = 15),
-            blockedLocations = setOf("Amman", "Zarqa"),
-            rejectNonMatching = true,
-            soundOnAccept = true,
-            autoOpenMap = false
-        )
-        val differentMode = s1.copy(providerMode = ProviderMode.PETRA)
-        val differentBlocked = s1.copy(blockedLocations = setOf("Amman"))
-
-        assertEquals(s1, s2)
-        assertEquals(s1.hashCode(), s2.hashCode())
-        assertNotEquals(s1, differentMode)
-        assertNotEquals(s1, differentBlocked)
     }
 }

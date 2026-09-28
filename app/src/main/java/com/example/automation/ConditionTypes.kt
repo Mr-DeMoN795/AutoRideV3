@@ -5,10 +5,6 @@ enum class PriceComparison {
     GREATER_OR_EQUAL
 }
 
-enum class TimeComparison {
-    LESS_OR_EQUAL
-}
-
 data class PriceCondition(
     val isEnabled: Boolean,
     val comparison: PriceComparison,
@@ -22,7 +18,6 @@ data class PriceCondition(
 }
 
 data class TimeCondition(
-    val comparison: TimeComparison,
     val thresholdMinutes: Int?
 ) {
     init {

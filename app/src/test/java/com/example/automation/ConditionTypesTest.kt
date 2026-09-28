@@ -55,20 +55,17 @@ class ConditionTypesTest {
     }
 
     @Test
-    fun `less-or-equal ETA condition can be represented`() {
+    fun `configured ETA threshold can be represented`() {
         val condition = TimeCondition(
-            comparison = TimeComparison.LESS_OR_EQUAL,
             thresholdMinutes = 15
         )
 
-        assertEquals(TimeComparison.LESS_OR_EQUAL, condition.comparison)
         assertEquals(15, condition.thresholdMinutes)
     }
 
     @Test
     fun `unconfigured ETA threshold can be represented`() {
         val condition = TimeCondition(
-            comparison = TimeComparison.LESS_OR_EQUAL,
             thresholdMinutes = null
         )
 
@@ -90,7 +87,6 @@ class ConditionTypesTest {
     fun `negative ETA threshold is rejected`() {
         assertThrows(IllegalArgumentException::class.java) {
             TimeCondition(
-                comparison = TimeComparison.LESS_OR_EQUAL,
                 thresholdMinutes = -1
             )
         }
@@ -109,11 +105,9 @@ class ConditionTypesTest {
             thresholdMinorUnits = 725
         )
         val firstTime = TimeCondition(
-            comparison = TimeComparison.LESS_OR_EQUAL,
             thresholdMinutes = 12
         )
         val secondTime = TimeCondition(
-            comparison = TimeComparison.LESS_OR_EQUAL,
             thresholdMinutes = 12
         )
 
