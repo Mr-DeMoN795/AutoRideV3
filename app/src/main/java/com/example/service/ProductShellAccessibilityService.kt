@@ -1,13 +1,22 @@
 package com.example.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.automation.OrderSnapshot
+import com.example.automation.PriceComparison
+import com.example.automation.PriceCondition
 import com.example.automation.Provider
+import com.example.automation.ProviderMode
+import com.example.automation.SettingsSnapshot
+import com.example.automation.TimeCondition
+import com.example.location.BlockedLocationPrefs
 import com.example.overlay.OverlayController
+import com.example.settings.RejectSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -15,10 +24,21 @@ import kotlinx.coroutines.flow.MutableStateFlow
  */
 class ProductShellAccessibilityService : AccessibilityService() {
     private lateinit var overlayController: OverlayController
+    private lateinit var automationPrefs: SharedPreferences
+    private lateinit var currentSettings: SettingsSnapshot
+
+    private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in RELEVANT_PREF_KEYS) {
+            currentSettings = buildSettingsSnapshot()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         overlayController = OverlayController(this, ::stopOverlay)
+        automationPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        currentSettings = buildSettingsSnapshot()
+        automationPrefs.registerOnSharedPreferenceChangeListener(prefChangeListener)
     }
 
     override fun onServiceConnected() {
@@ -36,9 +56,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val packageName = event?.packageName?.toString() ?: return
+        val settings = currentSettings
 
         when (packageName) {
             JEENY_PACKAGE -> {
+                if (settings.providerMode == ProviderMode.PETRA) return
+
                 val root = rootInActiveWindow ?: return
                 val order = scanJeeny(root) ?: return
 
@@ -46,7 +69,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
 
             PETRA_PACKAGE -> {
-                // Future Petra scan will run here.
+                if (settings.providerMode == ProviderMode.JEENY) return
+
+                // Future Petra scan.
             }
 
             else -> return
@@ -122,9 +147,66 @@ class ProductShellAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun buildSettingsSnapshot(): SettingsSnapshot {
+        val isPriceSet = automationPrefs.getBoolean("is_price_set", false)
+        val isPriceEnabled = automationPrefs.getBoolean("is_price_enabled", true)
+        val isPriceGreater = automationPrefs.getBoolean("is_price_greater", true)
+        val priceConditionFloat = automationPrefs.getFloat("price_condition", 2.50f)
+
+        val priceThreshold = if (isPriceSet) convertPriceToMinorUnits(priceConditionFloat) else null
+        val comparison = if (isPriceGreater) {
+            PriceComparison.GREATER_OR_EQUAL
+        } else {
+            PriceComparison.LESS_OR_EQUAL
+        }
+        val priceCondition = PriceCondition(
+            isEnabled = isPriceEnabled,
+            comparison = comparison,
+            thresholdMinorUnits = priceThreshold
+        )
+
+        val isTimeSet = automationPrefs.getBoolean("is_time_set", false)
+        val timeConditionMinutes = automationPrefs.getInt("time_condition", 0)
+        val timeThreshold = if (isTimeSet && timeConditionMinutes >= 0) timeConditionMinutes else null
+        val timeCondition = TimeCondition(
+            thresholdMinutes = timeThreshold
+        )
+
+        val rawTaxi = automationPrefs.getString(TaxiAppPrefs.KEY_SELECTED_TAXI_APP, null)
+        val taxiApp = TaxiAppPolicy.resolve(rawTaxi)
+        val providerMode = when (taxiApp) {
+            TaxiApp.JEENY -> ProviderMode.JEENY
+            TaxiApp.PETRA_RIDE -> ProviderMode.PETRA
+            TaxiApp.ALL_SUPPORTED -> ProviderMode.ALL_SUPPORTED
+        }
+
+        val blockedLocations = automationPrefs.getStringSet(BlockedLocationPrefs.KEY_BLOCKED_LOCATIONS, emptySet())
+            ?.toSet() ?: emptySet()
+
+        val rejectNonMatching = automationPrefs.getBoolean(RejectSettings.KEY_REJECT_NON_MATCHING_ORDERS, false)
+        val soundOnAccept = automationPrefs.getBoolean("sound_on_accept", true)
+        val autoOpenMap = automationPrefs.getBoolean(
+            PostAcceptNavigationPrefs.KEY_ENABLED,
+            PostAcceptNavigationPrefs.DEFAULT_ENABLED
+        )
+
+        return SettingsSnapshot(
+            providerMode = providerMode,
+            priceCondition = priceCondition,
+            timeCondition = timeCondition,
+            blockedLocations = blockedLocations,
+            rejectNonMatching = rejectNonMatching,
+            soundOnAccept = soundOnAccept,
+            autoOpenMap = autoOpenMap
+        )
+    }
+
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        if (::automationPrefs.isInitialized) {
+            automationPrefs.unregisterOnSharedPreferenceChangeListener(prefChangeListener)
+        }
         if (::overlayController.isInitialized) overlayController.removeWindows()
         isOverlayActive = false
         isServiceRunning = false
@@ -146,6 +228,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val PREFS_NAME = "taxi_clicker_prefs"
+
         const val JEENY_PACKAGE = "me.com.easytaxista"
         const val PETRA_PACKAGE = "com.PetraRide_Captain"
 
@@ -153,8 +237,33 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val JEENY_VIEW_ID_PRICE = "$JEENY_PACKAGE:id/estimated_fare"
         const val JEENY_VIEW_ID_ETA = "$JEENY_PACKAGE:id/ride_offer_eta"
 
+        private val RELEVANT_PREF_KEYS = setOf(
+            "price_condition",
+            "is_price_enabled",
+            "is_price_greater",
+            "is_price_set",
+            "time_condition",
+            "is_time_set",
+            "sound_on_accept",
+            RejectSettings.KEY_REJECT_NON_MATCHING_ORDERS,
+            TaxiAppPrefs.KEY_SELECTED_TAXI_APP,
+            BlockedLocationPrefs.KEY_BLOCKED_LOCATIONS,
+            PostAcceptNavigationPrefs.KEY_ENABLED
+        )
+
         private val PRICE_REGEX = Regex("""(\d+)(?:\.(\d+))?""")
         private val ETA_REGEX = Regex("""\d+""")
+
+        internal fun convertPriceToMinorUnits(priceFloat: Float): Int? {
+            if (priceFloat.isNaN() || priceFloat.isInfinite() || priceFloat < 0f) {
+                return null
+            }
+            val minor = Math.round(priceFloat.toDouble() * 100.0)
+            if (minor < 0 || minor > Int.MAX_VALUE) {
+                return null
+            }
+            return minor.toInt()
+        }
 
         internal fun parsePriceMinorUnits(raw: String?): Int? {
             if (raw == null) return null

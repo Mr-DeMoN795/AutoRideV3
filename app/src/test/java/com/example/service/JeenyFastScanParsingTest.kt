@@ -44,6 +44,19 @@ class JeenyFastScanParsingTest {
         assertNull(ProductShellAccessibilityService.parsePriceMinorUnits(null))
     }
 
+    @Test
+    fun `convertPriceToMinorUnits converts valid floats and rejects corrupted values`() {
+        assertEquals(250, ProductShellAccessibilityService.convertPriceToMinorUnits(2.50f))
+        assertEquals(375, ProductShellAccessibilityService.convertPriceToMinorUnits(3.75f))
+        assertEquals(500, ProductShellAccessibilityService.convertPriceToMinorUnits(5.0f))
+        assertEquals(0, ProductShellAccessibilityService.convertPriceToMinorUnits(0.0f))
+
+        assertNull(ProductShellAccessibilityService.convertPriceToMinorUnits(-1.0f))
+        assertNull(ProductShellAccessibilityService.convertPriceToMinorUnits(Float.NaN))
+        assertNull(ProductShellAccessibilityService.convertPriceToMinorUnits(Float.POSITIVE_INFINITY))
+        assertNull(ProductShellAccessibilityService.convertPriceToMinorUnits(Float.NEGATIVE_INFINITY))
+    }
+
     // -------------------------------------------------------------------------
     // ETA Parsing Tests
     // -------------------------------------------------------------------------
