@@ -1884,12 +1884,7 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                 onClick = {
                                     val raw = blockedLocationInput.trim()
                                     if (raw.isEmpty()) return@Button
-                                    val normalized = com.example.location.BlockedLocationMatcher.normalize(raw)
                                     val current = blockedLocations.toMutableSet()
-                                    if (current.any { com.example.location.BlockedLocationMatcher.normalize(it) == normalized }) {
-                                        blockedLocationInput = ""
-                                        return@Button
-                                    }
                                     current.add(raw)
                                     com.example.location.BlockedLocationPrefs.save(context, current)
                                     blockedLocations = current.toSet()
@@ -2190,7 +2185,6 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
             BlockedLocationsDraftDialog(
                 isArabic = appLanguage == "ar",
                 initialLocations = blockedLocations,
-                normalize = com.example.location.BlockedLocationMatcher::normalize,
                 onDismiss = { showBlockedLocationsDialog = false },
                 onSave = { saved ->
                     com.example.location.BlockedLocationPrefs.save(context, saved)

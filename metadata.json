@@ -1,8 +1,0 @@
-{
-  "name": "Remix: Auto Ride SR paid blocked1",
-  "description": "تطبيق تاكسي كليكر الذكي لجدولة وتفعيل النقرات التلقائية واستقبال الطلبات بكفاءة عالية.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

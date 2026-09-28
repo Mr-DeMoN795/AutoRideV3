@@ -474,7 +474,6 @@ private fun LocationChip(text: String, modifier: Modifier = Modifier) {
 fun BlockedLocationsDraftDialog(
     isArabic: Boolean,
     initialLocations: Set<String>,
-    normalize: (String) -> String,
     onDismiss: () -> Unit,
     onSave: (Set<String>) -> Unit
 ) {
@@ -512,9 +511,7 @@ fun BlockedLocationsDraftDialog(
                         Button(
                             onClick = {
                                 val value = input.trim()
-                                if (value.isNotEmpty() &&
-                                    draft.none { normalize(it) == normalize(value) }
-                                ) {
+                                if (value.isNotEmpty()) {
                                     draft = draft + value
                                 }
                                 input = ""
