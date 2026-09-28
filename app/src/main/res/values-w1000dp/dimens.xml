@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="screen_horizontal_margin">48dp</dimen>
+    <dimen name="content_max_width">920dp</dimen>
+    <dimen name="dialog_max_width">640dp</dimen>
+    <dimen name="dialog_horizontal_margin">48dp</dimen>
+</resources>

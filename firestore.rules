@@ -1,0 +1,506 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /*
+     * ============================================================
+     * HELPERS
+     * ============================================================
+     */
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Safely handles users who do not have an "admin" custom claim.
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.get('admin', false) == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+
+    /*
+     * ============================================================
+     * USERS
+     * ============================================================
+     */
+
+    match /users/{userId} {
+
+      // User can read their own account.
+      // Admin can read all accounts.
+      allow read: if isAdmin() || isOwner(userId);
+
+
+      /*
+       * ACCOUNT CREATION
+       *
+       * Normal signup creates its own users/{uid}.
+       * Current app uses status = "approved".
+       */
+      allow create: if isAdmin() || (
+        isOwner(userId)
+
+        && request.resource.data.get('status', 'approved') == 'approved'
+
+        // Client must not create admin/server-only fields.
+        && !request.resource.data.keys().hasAny([
+          'updatedBy',
+          'adminNotes',
+          'role',
+          'admin',
+          'isAdmin',
+          'subscriptionCreatedAt',
+          'lastVerifiedPurchaseAt',
+          'lastPurchaseToken'
+        ])
+
+        // If the account starts with subscriptionActive=true,
+        // it must also have freeTrialClaimed=true.
+        && (
+          request.resource.data.get('subscriptionActive', false) != true
+          || request.resource.data.get('freeTrialClaimed', false) == true
+        )
+      );
+
+
+      /*
+       * ACCOUNT UPDATE
+       *
+       * Admin can update accounts.
+       *
+       * Normal users can update their own account but cannot change
+       * status/admin/server-only fields.
+       */
+      allow update: if isAdmin() || (
+        isOwner(userId)
+
+        && !request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasAny([
+            'status',
+            'updatedBy',
+            'adminNotes',
+            'role',
+            'admin',
+            'isAdmin',
+            'subscriptionCreatedAt',
+            'lastVerifiedPurchaseAt',
+            'lastPurchaseToken'
+          ])
+
+        /*
+         * Preserve current subscription/trial behavior.
+         *
+         * Prevent ordinary false -> true subscription reactivation.
+         *
+         * Legacy null -> true is retained when the account already
+         * has freeTrialClaimed=true.
+         */
+        && (
+          resource.data.get('subscriptionActive', null) == true
+          || request.resource.data.get('subscriptionActive', null) != true
+          || (
+            resource.data.get('subscriptionActive', null) == null
+            && resource.data.get('freeTrialClaimed', false) == true
+          )
+        )
+      );
+
+
+      // Kept for current failed-signup cleanup behavior.
+      allow delete: if isAdmin() || isOwner(userId);
+    }
+
+
+    /*
+     * ============================================================
+     * REGISTERED DEVICES
+     * ============================================================
+     */
+
+    match /registered_devices/{deviceId} {
+
+      // Device checks use authenticated Firebase sessions,
+      // including anonymous authentication.
+      allow read: if isSignedIn();
+
+
+      // New device belongs to the authenticated UID.
+      allow create: if isSignedIn()
+        && request.resource.data.get('associated_uid', '') == request.auth.uid
+        && request.resource.data.get('trial_expired', false) != true;
+
+
+      /*
+       * Existing device update.
+       *
+       * Allows current owner or legacy document without owner.
+       * Resulting owner must become/remain current authenticated UID.
+       *
+       * trial_expired cannot be changed true -> false.
+       */
+      allow update: if isSignedIn()
+
+        && (
+          resource.data.get('associated_uid', '') == request.auth.uid
+          || resource.data.get('associated_uid', '') == ''
+        )
+
+        && request.resource.data.get(
+          'associated_uid',
+          request.auth.uid
+        ) == request.auth.uid
+
+        && !(
+          resource.data.get('trial_expired', false) == true
+          && request.resource.data.get('trial_expired', false) == false
+        );
+
+
+      allow delete: if isAdmin();
+    }
+
+
+    /*
+     * ============================================================
+     * USER DEVICES
+     * ============================================================
+     */
+
+    match /user_devices/{deviceId} {
+
+      allow read: if isSignedIn();
+
+
+      allow create: if isSignedIn()
+        && request.resource.data.get('associated_uid', '') == request.auth.uid;
+
+
+      allow update: if isSignedIn()
+
+        && (
+          resource.data.get('associated_uid', '') == request.auth.uid
+          || resource.data.get('associated_uid', '') == ''
+        )
+
+        && request.resource.data.get(
+          'associated_uid',
+          request.auth.uid
+        ) == request.auth.uid;
+
+
+      allow delete: if isAdmin();
+    }
+
+
+    /*
+     * ============================================================
+     * LEGACY DEVICES
+     * ============================================================
+     */
+
+    match /devices/{deviceId} {
+
+      allow read: if isSignedIn();
+
+
+      allow create: if isSignedIn()
+        && request.resource.data.get('uid', '') == request.auth.uid;
+
+
+      allow update: if isSignedIn()
+
+        && (
+          resource.data.get('uid', '') == request.auth.uid
+          || resource.data.get('uid', '') == ''
+        )
+
+        && request.resource.data.get(
+          'uid',
+          request.auth.uid
+        ) == request.auth.uid;
+
+
+      allow delete: if isAdmin();
+    }
+
+
+    /*
+     * ============================================================
+     * USED DEVICES
+     * ============================================================
+     */
+
+    match /usedDevices/{deviceId} {
+
+      allow read: if isSignedIn();
+
+
+      allow create: if isSignedIn()
+        && request.resource.data.get('uid', '') == request.auth.uid;
+
+
+      allow update: if isSignedIn()
+
+        && (
+          resource.data.get('uid', '') == request.auth.uid
+          || resource.data.get('uid', '') == ''
+        )
+
+        && request.resource.data.get(
+          'uid',
+          request.auth.uid
+        ) == request.auth.uid;
+
+
+      allow delete: if isAdmin();
+    }
+
+
+    /*
+     * ============================================================
+     * APP CONFIG / KILL SWITCH
+     * ============================================================
+     */
+
+    match /app_config/kill_switch {
+
+      // Anyone can GET this specific document.
+      allow get: if true;
+
+      // Do not allow collection listing.
+      allow list: if false;
+
+      // Only admins can change it.
+      allow create, update, delete: if isAdmin();
+    }
+
+
+    /*
+     * Other app_config documents are admin-only.
+     */
+    match /app_config/{docId} {
+
+      allow read, write: if isAdmin();
+    }
+
+
+    /*
+     * ============================================================
+     * APP ANNOUNCEMENTS
+     * ============================================================
+     */
+
+    match /app_announcements/{announcementId} {
+
+      // Main app users can receive announcements.
+      allow read: if isSignedIn();
+
+      // Only admins can manage announcements.
+      allow create, update, delete: if isAdmin();
+    }
+
+
+    /*
+     * ============================================================
+     * SUBSCRIPTION RENEWALS
+     * ============================================================
+     */
+
+    match /subscription_renewals/{renewalId} {
+
+      // Only admins can read renewal history
+      // and create new renewal records.
+      allow read, create: if isAdmin();
+
+      // Renewal history is immutable.
+      allow update, delete: if false;
+    }
+
+
+    /*
+     * ============================================================
+     * ADMINS
+     * ============================================================
+     */
+
+    match /admins/{adminId} {
+
+      allow read: if isAdmin();
+
+      allow write: if false;
+    }
+
+
+    /*
+     * ============================================================
+     * PROTECTED ADMIN FEATURES
+     * ============================================================
+     */
+
+    match /protected_app_features/{document=**} {
+
+      allow read, write: if isAdmin();
+    }
+
+
+    /*
+     * ============================================================
+     * DIAGNOSTIC SESSIONS V2
+     * ============================================================
+     *
+     * Main Auto Ride client:
+     * - creates its own diagnostic session
+     * - updates its own diagnostic session when it closes
+     * - does NOT read/list diagnostic sessions
+     * - does NOT delete diagnostic sessions
+     *
+     * Admin:
+     * - can read/list diagnostic sessions
+     *
+     * ownerUid is used only for Firestore ownership/security.
+     */
+
+    match /diagnosticSessions/{sessionId} {
+
+      /*
+       * CREATE
+       *
+       * A normal authenticated user may create only a diagnostic
+       * document owned by their own Firebase UID.
+       */
+      allow create: if isSignedIn()
+
+        // Session belongs to the authenticated Firebase account.
+        && request.resource.data.get('ownerUid', '') == request.auth.uid
+
+        // Document field must match the document ID/path.
+        && request.resource.data.get('sessionId', '') == sessionId
+
+        // Only V2 diagnostic documents are accepted.
+        && request.resource.data.get('schemaVersion', 0) == 2
+
+        // A new session always starts OPEN.
+        && request.resource.data.get('endKind', '') == 'OPEN'
+
+        // Current DiagnosticReporter contract.
+        && request.resource.data.get('automationRunning', false) == true
+
+        // Only expected fields may exist at session creation.
+        && request.resource.data.keys().hasOnly([
+          'schemaVersion',
+          'sessionId',
+          'ownerUid',
+          'clientKey',
+          'appVersionCode',
+          'appVersionName',
+          'sdkInt',
+          'endKind',
+          'automationRunning',
+          'automation',
+          'createdAt'
+        ]);
+
+
+      /*
+       * UPDATE
+       *
+       * CLOSE and UNEXPECTED_END reconciliation update the same
+       * diagnostic document.
+       */
+      allow update: if isSignedIn()
+
+        // Existing document must belong to this authenticated user.
+        && resource.data.get('ownerUid', '') == request.auth.uid
+
+        // ownerUid cannot change after creation.
+        && request.resource.data.get('ownerUid', '')
+             == resource.data.get('ownerUid', '')
+
+        // Schema version cannot change.
+        && request.resource.data.get('schemaVersion', 0)
+             == resource.data.get('schemaVersion', 0)
+
+        // Session identity cannot change.
+        && request.resource.data.get('sessionId', '')
+             == resource.data.get('sessionId', '')
+
+        // Installation identity cannot change.
+        && request.resource.data.get('clientKey', '')
+             == resource.data.get('clientKey', '')
+
+        // App metadata cannot change.
+        && request.resource.data.get('appVersionCode', 0)
+             == resource.data.get('appVersionCode', 0)
+
+        && request.resource.data.get('appVersionName', '')
+             == resource.data.get('appVersionName', '')
+
+        // Android SDK metadata cannot change.
+        && request.resource.data.get('sdkInt', 0)
+             == resource.data.get('sdkInt', 0)
+
+        // This field is create-time metadata.
+        && request.resource.data.get('automationRunning', false)
+             == resource.data.get('automationRunning', false)
+
+        // Session creation timestamp cannot be replaced.
+        && request.resource.data.get('createdAt', null)
+             == resource.data.get('createdAt', null)
+
+        // CLOSE/reconcile may change only lifecycle/result fields.
+        && request.resource.data
+          .diff(resource.data)
+          .affectedKeys()
+          .hasOnly([
+            'endKind',
+            'endedAtMs',
+            'durationMs',
+            'automation',
+            'codes',
+            'orderTraces',
+            'updatedAt'
+          ]);
+
+
+      /*
+       * READ / LIST
+       *
+       * The normal Auto Ride client does not need to retrieve
+       * diagnostics.
+       *
+       * Only Firebase users with admin == true may read them.
+       */
+      allow read: if isAdmin();
+
+
+      /*
+       * DELETE
+       *
+       * Client diagnostic history is immutable from the app.
+       */
+      allow delete: if false;
+    }
+
+
+    /*
+     * ============================================================
+     * DEFAULT DENY
+     * ============================================================
+     *
+     * Anything not explicitly allowed above is blocked.
+     */
+
+    match /{document=**} {
+
+      allow read, write: if false;
+    }
+  }
+}

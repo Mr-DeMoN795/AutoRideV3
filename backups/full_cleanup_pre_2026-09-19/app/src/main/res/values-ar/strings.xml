@@ -1,0 +1,39 @@
+<resources>
+    <string name="app_name">أوتو رايد</string>
+    <string name="app_name_en">Auto Ride</string>
+    <string name="accessibility_service_description">هذا التطبيق يسهل عليك النقر التلقائي على الشاشة للقيام بالمهام المتكررة والألعاب دون عناء.</string>
+    <string name="device_verification_retry">إعادة محاولة التحقق</string>
+    <!-- CliQ (Jordan-only manual payment) details dialog -->
+    <string name="notification_title_active">أوتو رايد نشط</string>
+    <string name="notification_text_active">تطبيق أوتو رايد يبحث عن طلبات مطابقة لشروطك.</string>
+    <string name="taxi_app_all_supported">جميع تطبيقات التكسي</string>
+    <string name="ride_hold_title">أوتو رايد في وضع الانتظار</string>
+    <string name="ride_hold_accepted_from">تم قبول طلب من:</string>
+    <string name="ride_hold_message">لن يتم قبول أي طلب آخر حتى تنهي الرحلة الحالية.</string>
+    <string name="ride_hold_complete">إكمال</string>
+    <string name="taxi_app_jeeny">جيني</string>
+    <string name="taxi_app_petra_ride">بترا رايد</string>
+    <!-- ALL_SUPPORTED active-order manual pause popup -->
+    <string name="active_order_pause_title">أوتو رايد في وضع الانتظار</string>
+    <string name="active_order_pause_accepted_from">تم قبول طلب من:</string>
+    <string name="active_order_pause_message">لن يتم قبول أي طلب آخر حتى تنتهي الرحلة الحالية.</string>
+    <string name="active_order_pause_complete">إكمال</string>
+    <string name="active_order_pause_provider_jeeny">جيني</string>
+    <string name="active_order_pause_provider_petra">بترا</string>
+    <string name="invalid_phone_number">أدخل رقم هاتف صحيح.</string>
+    <string name="cliq_dialog_title">تفاصيل الاشتراك الشهري</string>
+    <string name="cliq_subscription_value_label">قيمة الاشتراك:</string>
+    <string name="cliq_subscription_value">3 دنانير</string>
+    <string name="cliq_transfer_instruction">يمكنك التحويل عبر CliQ إلى:</string>
+    <string name="cliq_id">MMAB9090</string>
+    <string name="cliq_name_label">الاسم:</string>
+    <string name="cliq_name">محمد محمود</string>
+    <string name="cliq_whatsapp_instruction">بعد التحويل، أرسل صورة التحويل عبر واتساب للتأكيد.</string>
+    <string name="cliq_free_keyword_instruction">وإذا انتهى اشتراكك ولم تتمكن من التحويل حالياً، فقط أرسل كلمة:</string>
+    <string name="cliq_free_keyword">\"هليومين\"</string>
+    <string name="cliq_free_days_note">وسنفعّل لك الاشتراك مجاناً لمدة يومين.</string>
+    <string name="cliq_blessing">وربنا يرزقكم رزق الحلال</string>
+    <string name="cliq_send_whatsapp">إرسال صورة التحويل عبر واتساب</string>
+    <string name="cliq_close">إغلاق</string>
+    <string name="cliq_link_error">لا يمكن فتح الرابط تلقائياً</string>
+</resources>

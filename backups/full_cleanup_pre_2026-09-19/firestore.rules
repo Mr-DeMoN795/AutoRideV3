@@ -1,0 +1,288 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // HELPERS
+    // =========================================================================
+    //
+    // Admin authorization is EXCLUSIVELY the Firebase Auth custom claim
+    // `admin == true`. The local "autoride" Admin passkey is UI-only and is
+    // NEVER used to authorize a Firestore access.
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // A device owner field considered "blank" (missing, or an empty string) is a
+    // LEGACY record that the safe backfill mechanism may claim. A non-empty,
+    // non-matching owner is owned by another account and is NEVER claimable.
+    function isBlankOwner(ownerField) {
+      return ownerField == null || ownerField == "";
+    }
+
+    // =========================================================================
+    // DEFAULT DENY
+    // =========================================================================
+    // Any path not explicitly matched above is denied. Added as an explicit
+    // safety net (deny-by-default, including all users/{uid} subcollections).
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // USERS
+    // =========================================================================
+    // users/{userId}
+    //
+    // READ: owner get/list their own document; admin get/list ALL users. Normal
+    // users must never list other users. The old reverse
+    // users.whereEqualTo("deviceId", ...) query has been removed, so no broad
+    // read is needed to support it.
+    //
+    // CREATE: owner creates their own doc during legitimate signup with the safe
+    // initial state (status "approved" or absent). Server-only fields are blocked
+    // on create and a fresh doc may not self-grant a subscription (active=true
+    // requires the one-time trial flag to also be set).
+    //
+    // UPDATE: admin may update anything (status lock, subscription, notes).
+    // Owner updates are limited to the fields the app legitimately writes: no
+    // server-only bookkeeping fields, `status` only as a no-op, and the
+    // subscription self-grant contract (no activation after the trial is spent).
+    //
+    // DELETE: owner may delete their own doc ONLY for legitimate failed-signup
+    // self-cleanup (the audited path that deletes users/{auth.uid} then the Auth
+    // account). Deleting one's own doc cannot bypass one-account/device
+    // restrictions against other users, so own-doc delete is the small safe
+    // exception. Admin may delete any user.
+    match /users/{userId} {
+
+      allow read: if isAdmin() || isOwner(userId);
+
+      allow create: if isAdmin() || (
+        isOwner(userId)
+        && isSafeUserCreate()
+      );
+
+      allow update: if isAdmin() || (
+        isOwner(userId)
+        && isOwnerEditableDiff()
+        && isEntitlementContract()
+      );
+
+      allow delete: if isAdmin() || isOwner(userId);
+    }
+
+    // Fields that only the server/Admin SDK (or an admin) may ever write.
+    // The client never legitimately writes any of these.
+    function isServerOnlyField(field) {
+      return field == 'updatedBy'
+          || field == 'adminNotes'
+          || field == 'role'
+          || field == 'admin'
+          || field == 'isAdmin'
+          || field == 'subscriptionCreatedAt'
+          || field == 'lastVerifiedPurchaseAt'
+          || field == 'lastPurchaseToken';
+    }
+
+    // CREATE: a fresh users doc may not carry server-only fields, may only set
+    // `status` to "approved" (or leave it absent), and may never self-grant a
+    // subscription: subscriptionActive==true requires freeTrialClaimed==true.
+    function isSafeUserCreate() {
+      let data = request.resource.data;
+      if (data.get('status', null) != 'approved' && data.get('status', null) != null) {
+        return false;
+      }
+      if (data.get('subscriptionActive', null) == true && data.get('freeTrialClaimed', null) != true) {
+        return false;
+      }
+      let keys = data.keys();
+      for (let key in keys) {
+        if (isServerOnlyField(key)) return false;
+      }
+      return true;
+    }
+
+    // UPDATE: owner may not touch server-only fields. `status` may only be set
+    // to "approved" (the benign default the client always writes at signup) or
+    // written as a no-op (identical to the existing value). The owner can never
+    // relabel/self-disable, and cannot change "approved"/other to "disabled".
+    function isOwnerEditableDiff() {
+      let diff = request.resource.data.diff(resource.data).affectedKeys();
+      for (let key in diff) {
+        if (isServerOnlyField(key)) return false;
+      }
+      if (diff.hasAny(['status'])
+          && request.resource.data.get('status', null) != 'approved'
+          && request.resource.data.get('status', null) != resource.data.get('status', null)) {
+        return false;
+      }
+      return true;
+    }
+
+    // Subscription self-grant contract: an owner may only move subscriptionActive
+    // to `true` (from absent/false) when that is the legitimate trial grant:
+    //   (a) freeTrialClaimed transitions false -> true (the one-time trial), or
+    //   (b) a legacy account that never stored subscriptionActive re-provisions
+    //       its already-claimed trial (freeTrialClaimed already true, old active null).
+    // Any other activation (e.g. re-arming an expired/suspended account, or
+    // extending an active one) is DENIED. Downgrades (true -> false) are allowed
+    // for the legitimate trial-expiry revocation path.
+    function isEntitlementContract() {
+      let oldActive = resource.data.get('subscriptionActive', null);
+      let newActive = request.resource.data.get('subscriptionActive', null);
+      if (oldActive == true || newActive != true) {
+        return true;
+      }
+      let ftOld = resource.data.get('freeTrialClaimed', null);
+      let ftNew = request.resource.data.get('freeTrialClaimed', null);
+      if (ftOld != true && ftNew == true) {
+        return true;
+      }
+      if (resource.data.get('freeTrialClaimed', null) == true && oldActive == null) {
+        return true;
+      }
+      return false;
+    }
+
+    // =========================================================================
+    // REGISTERED_DEVICES (authoritative device -> account binding)
+    // =========================================================================
+    // registered_devices/{deviceId}, keyed by the per-install device secret.
+    // All device checks run through an authenticated (possibly anonymous) flow,
+    // so reads require a signed-in user (never public).
+    //
+    // associated_uid is the one-time account binding. Ownership is NEVER
+    // transferable: create requires associated_uid == auth.uid; update requires
+    // the existing owner is this user OR the owner is blank (legacy backfill),
+    // and the resulting owner must still be this user. `trial_expired` is
+    // monotonic (may become true, never reset true -> false). Admin may manage.
+    match /registered_devices/{deviceId} {
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && request.resource.data.get('associated_uid', '') == request.auth.uid
+        && request.resource.data.get('trial_expired', false) != true;
+
+      allow update: if isSignedIn()
+        // existing owner is this user (refresh, no transfer)
+        && ( resource.data.get('associated_uid', '') == request.auth.uid
+             // or blank owner -> safe legacy backfill
+             || isBlankOwner(resource.data.get('associated_uid', null)) )
+        // resulting owner must remain this user (absent = unchanged)
+        && request.resource.data.get('associated_uid', request.auth.uid) == request.auth.uid
+        // trial_expired is monotonic: never true -> false (prevents trial reset/transfer)
+        && !( resource.data.get('trial_expired', false) == true
+              && request.resource.data.get('trial_expired', false) == false );
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // DEVICES + USEDDEVICES (legacy mirrors)
+    // =========================================================================
+    // Same ownership model, field `uid`.
+    match /devices/{deviceId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.get('uid', '') == request.auth.uid;
+      allow update: if isSignedIn()
+        && ( resource.data.get('uid', '') == request.auth.uid
+             || isBlankOwner(resource.data.get('uid', null)) )
+        && request.resource.data.get('uid', request.auth.uid) == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+    match /usedDevices/{deviceId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.get('uid', '') == request.auth.uid;
+      allow update: if isSignedIn()
+        && ( resource.data.get('uid', '') == request.auth.uid
+             || isBlankOwner(resource.data.get('uid', null)) )
+        && request.resource.data.get('uid', request.auth.uid) == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // USER_DEVICES (email-based device record)
+    // =========================================================================
+    // New records carry `associated_uid`. Same ownership-preserving rules with
+    // the safe blank-owner legacy backfill. Admin may manage.
+    match /user_devices/{deviceId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.get('associated_uid', '') == request.auth.uid;
+      allow update: if isSignedIn()
+        && ( resource.data.get('associated_uid', '') == request.auth.uid
+             || isBlankOwner(resource.data.get('associated_uid', null)) )
+        && request.resource.data.get('associated_uid', request.auth.uid) == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // APP_CONFIG (kill switch)
+    // =========================================================================
+    // The cold-start RemoteKillSwitch read / listener of app_config/kill_switch
+    // must work BEFORE authentication, otherwise the switch is ignored (fails
+    // open). ONLY that single document is public-GET. Listing is denied and no
+    // writes are public. Admin manages configuration.
+    match /app_config/kill_switch {
+      allow get: if true;
+      allow list: if false;
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Any other app_config document is admin-only and does not inherit the
+    // kill_switch public access.
+    match /app_config/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // =========================================================================
+    // APP_ANNOUNCEMENTS
+    // =========================================================================
+    // Authenticated read for the main app; admin create/update/delete/read.
+    // Supports: where(active == true).orderBy(createdAt DESC).limit(1) via the
+    // composite index (active ASC, createdAt DESC) in firestore.indexes.json.
+    match /app_announcements/{announcementId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // ADMINS
+    // =========================================================================
+    // Diagnostic read only (Admin app "admins/autoride_master_admin" self-test).
+    // Grants NO authorization (custom claim remains authoritative). No writes.
+    match /admins/{adminId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // ADMIN_AUDIT_LOGS (append-only)
+    // =========================================================================
+    // Admin read (ordered `orderBy timestamp DESC` list) + create. Update/delete
+    // denied. Server Admin SDK bypasses rules for any privileged work.
+    match /admin_audit_logs/{logId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // PROTECTED_APP_FEATURES
+    // =========================================================================
+    // Unused by both live apps today; kept admin-only for future use.
+    match /protected_app_features/{document=**} {
+      allow read, write: if isAdmin();
+    }
+  }
+}
