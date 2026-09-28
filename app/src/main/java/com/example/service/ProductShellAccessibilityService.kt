@@ -34,7 +34,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally empty. V3 automation does not exist yet.
+        val packageName = event?.packageName?.toString() ?: return
+
+        when (packageName) {
+            JEENY_PACKAGE -> {
+                // Future Jeeny scan will run here.
+            }
+
+            PETRA_PACKAGE -> {
+                // Future Petra scan will run here.
+            }
+
+            else -> return
+        }
     }
 
     override fun onInterrupt() = Unit
@@ -61,6 +73,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        const val JEENY_PACKAGE = "me.com.easytaxista"
+        const val PETRA_PACKAGE = "com.PetraRide_Captain"
+
         const val ACTION_START_OVERLAY = "com.example.action.START_OVERLAY"
         const val ACTION_STOP_OVERLAY = "com.example.action.STOP_OVERLAY"
 
