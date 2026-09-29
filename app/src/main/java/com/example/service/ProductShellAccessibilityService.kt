@@ -106,22 +106,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 if (settings.providerMode == ProviderMode.PETRA) return
 
                 val nowMs = SystemClock.elapsedRealtime()
-
-                if (pendingJeenyAction != null) {
-                    val outcome = handleJeenyPendingAccept(event, settings, nowMs)
-                    if (outcome != null && outcome != PendingAcceptOutcome.EXPIRED_CLEARED) {
-                        return
-                    }
-                }
-
-                checkAndClearSuppressionOnOfferAbsent()
-
-                val result = acquireAndScanJeeny(event, settings)
-                if (result == null) {
-                    return
-                }
-
-                processJeenyScanResult(result, settings, nowMs)
+                handleJeenyEventCycle(event, settings, nowMs)
             }
 
             PETRA_PACKAGE -> {
@@ -134,16 +119,51 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun acquireAndScanJeeny(
+    internal fun handleJeenyEventCycle(
         event: AccessibilityEvent?,
-        settings: SettingsSnapshot
+        settings: SettingsSnapshot,
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        getSource: () -> AccessibilityNodeInfo? = { event?.source }
+    ): Boolean {
+        if (pendingJeenyAction != null) {
+            handleJeenyPendingAccept(event, settings, nowMs, getRoot, getWindows, getChildren, getParent)
+            return false
+        }
+
+        checkAndClearSuppressionOnOfferAbsent(getRoot, getWindows, getChildren)
+
+        val result = acquireAndScanJeeny(event, settings, getRoot, getWindows, getChildren, getParent, getSource)
+        if (result == null) {
+            return false
+        }
+
+        processJeenyScanResult(result, settings, nowMs)
+        return true
+    }
+
+    internal fun acquireAndScanJeeny(
+        event: AccessibilityEvent?,
+        settings: SettingsSnapshot,
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        getSource: () -> AccessibilityNodeInfo? = { event?.source }
     ): JeenyScanResult? {
         val hasBlockedLocations = settings.blockedLocations.any { it.isNotBlank() }
 
         // A. event.source fast candidate
-        val source = event?.source
+        val source = getSource()
         if (source != null && source.packageName?.toString() == JEENY_PACKAGE) {
-            val probeResult = scanJeeny(source, settings, MAX_JEENY_SOURCE_VISITED_NODES)
+            val probeResult = scanJeeny(source, settings, MAX_JEENY_SOURCE_VISITED_NODES, getChildren, getParent)
             if (probeResult != null) {
                 if (probeResult.blocked) {
                     return probeResult
@@ -156,20 +176,16 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         // B. rootInActiveWindow
-        val activeRoot = rootInActiveWindow
+        val activeRoot = getRoot()
         if (activeRoot != null && activeRoot.packageName?.toString() == JEENY_PACKAGE) {
-            val rootResult = scanJeeny(activeRoot, settings, MAX_JEENY_VISITED_NODES)
+            val rootResult = scanJeeny(activeRoot, settings, MAX_JEENY_VISITED_NODES, getChildren, getParent)
             if (rootResult != null) {
                 return rootResult
             }
         }
 
         // C. accessibility-window fallback
-        val windowsList = try {
-            windows
-        } catch (_: Exception) {
-            null
-        }
+        val windowsList = getWindows()
 
         if (!windowsList.isNullOrEmpty()) {
             var fallbackWindowsInspected = 0
@@ -180,7 +196,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
                 val windowRoot = window.root ?: continue
                 if (windowRoot.packageName?.toString() == JEENY_PACKAGE && windowRoot != activeRoot) {
-                    val fallbackResult = scanJeeny(windowRoot, settings, MAX_JEENY_VISITED_NODES)
+                    val fallbackResult = scanJeeny(windowRoot, settings, MAX_JEENY_VISITED_NODES, getChildren, getParent)
                     if (fallbackResult != null) {
                         return fallbackResult
                     }

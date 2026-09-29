@@ -1175,4 +1175,63 @@ class JeenyAcceptConfirmationTest {
         assertEquals(0, service.acceptConfirmationCount)
         assertNotNull(service.pendingJeenyAction)
     }
+
+    @Test
+    fun `53 test timeout in event cycle returns immediately without clearing suppression or processing stale source in same callback`() {
+        val service = ProductShellAccessibilityService()
+        val orderFingerprint = "JEENY|350|5"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = orderFingerprint,
+            dispatchedAtMs = 1000L
+        )
+
+        // Authoritative root that has no offer (would clear suppression if checkAndClearSuppressionOnOfferAbsent was reached)
+        val rootEmpty = createValidNode("Empty Screen")
+
+        // Stale event source that still represents the incoming offer
+        val staleSource = createValidNode("Container")
+        val card = createValidNode("Card", bounds = Rect(50, 50, 500, 600))
+        val acceptNode = createValidNode("Accept Offer", bounds = Rect(100, 100, 400, 200))
+        val etaNode = createValidNode("5 mins", bounds = Rect(100, 210, 300, 250))
+        val priceNode = createValidNode("Estimated Fare 3.50 JOD", bounds = Rect(100, 260, 300, 300))
+
+        val parentMap = mapOf(
+            card to staleSource,
+            acceptNode to card,
+            etaNode to card,
+            priceNode to card
+        )
+        val childrenMap = mapOf(
+            staleSource to listOf(card),
+            card to listOf(acceptNode, priceNode, etaNode)
+        )
+
+        // Event occurs at 4001 ms (3001 ms elapsed -> timeout)
+        val handled = service.handleJeenyEventCycle(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 4001L,
+            getRoot = { rootEmpty },
+            getChildren = { childrenMap[it] ?: emptyList() },
+            getParent = { parentMap[it] },
+            getSource = { staleSource }
+        )
+
+        // 1. handleJeenyEventCycle must return false immediately (STOPPED)
+        assertFalse(handled)
+
+        // 2. Pending Accept must be cleared due to timeout
+        assertNull(service.pendingJeenyAction)
+
+        // 3. expiredJeenyAcceptFingerprint must be set
+        assertEquals(orderFingerprint, service.expiredJeenyAcceptFingerprint)
+
+        // 4. Same callback must NOT clear suppression using the empty authoritative root
+        assertEquals(orderFingerprint, service.expiredJeenyAcceptFingerprint)
+
+        // 5. Stale event source was NOT processed in this callback; no second Accept was dispatched
+        assertEquals(0, service.acceptConfirmationCount)
+        assertNull(service.lastConfirmedAcceptOrderKey)
+    }
 }
