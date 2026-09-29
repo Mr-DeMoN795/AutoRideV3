@@ -1180,4 +1180,165 @@ class PetraScannerTest {
         assertNotNull(result)
         assertFalse("Active root should NOT be called when blocked settings are empty and source matches", activeRootScanned)
     }
+
+    // -------------------------------------------------------------------------
+    // 42-45: Step 14.1.2 Final Hardening Regressions
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `42 hidden pickup text does NOT trigger blocked match`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "Queen Alia Airport",
+            destinationText = "Abdali Mall"
+        )
+        nodes.pickupNode!!.isVisibleToUser = false
+
+        val settings = createSettings(blockedLocations = setOf("Airport"))
+
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = { root },
+            getChildren = { children[it] ?: emptyList() },
+            getParent = { parents[it] },
+            getSource = { null }
+        )
+
+        assertNotNull(result)
+        assertFalse("Hidden pickup must not trigger blocked match", result?.blocked == true)
+        assertNull(result?.blockedMatch)
+        assertEquals("Queen Alia Airport", result?.order?.pickupText)
+    }
+
+    @Test
+    fun `43 disabled destination text does NOT trigger blocked match`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Sweifieh Village"
+        )
+        nodes.destNode!!.isEnabled = false
+
+        val settings = createSettings(blockedLocations = setOf("Sweifieh"))
+
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = { root },
+            getChildren = { children[it] ?: emptyList() },
+            getParent = { parents[it] },
+            getSource = { null }
+        )
+
+        assertNotNull(result)
+        assertFalse("Disabled destination must not trigger blocked match", result?.blocked == true)
+        assertNull(result?.blockedMatch)
+        assertEquals("Sweifieh Village", result?.order?.destinationText)
+    }
+
+    @Test
+    fun `44 at most one distinct Petra fallback root is scanned per event`() {
+        val (activeRoot, activeChildren, activeParents, _) = buildStandardPetraHierarchy(etaText = null)
+        val (fallback1Root, fallback1Children, fallback1Parents, fallback1Nodes) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Abdali Mall"
+        )
+        val extraNodes = (1..300).map { createNode(text = "Extra Node $it") }
+        val newFallback1ContainerChildren = fallback1Children[fallback1Nodes.container]!! + extraNodes
+        val newFallback1Children = fallback1Children.toMutableMap()
+        newFallback1Children[fallback1Nodes.container] = newFallback1ContainerChildren
+        val newFallback1Parents = fallback1Parents.toMutableMap()
+        for (extra in extraNodes) {
+            newFallback1Parents[extra] = fallback1Nodes.container
+        }
+
+        val (fallback2Root, fallback2Children, fallback2Parents, _) = buildStandardPetraHierarchy()
+
+        val settings = createSettings(blockedLocations = setOf("Airport"))
+
+        val window1 = createWindow(active = true, focused = false, rootNode = activeRoot)
+        val window2 = createWindow(active = true, focused = false, rootNode = fallback1Root)
+        val window3 = createWindow(active = true, focused = false, rootNode = fallback2Root)
+
+        var fallback1Scanned = false
+        var fallback2Scanned = false
+
+        val allChildren = mutableMapOf<AccessibilityNodeInfo, List<AccessibilityNodeInfo>>()
+        allChildren.putAll(activeChildren)
+        allChildren.putAll(newFallback1Children)
+        allChildren.putAll(fallback2Children)
+
+        val allParents = mutableMapOf<AccessibilityNodeInfo, AccessibilityNodeInfo>()
+        allParents.putAll(activeParents)
+        allParents.putAll(newFallback1Parents)
+        allParents.putAll(fallback2Parents)
+
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = { activeRoot },
+            getWindows = { listOf(window1, window2, window3) },
+            getChildren = { node ->
+                if (node == fallback1Root) fallback1Scanned = true
+                if (node == fallback2Root) fallback2Scanned = true
+                allChildren[node] ?: emptyList()
+            },
+            getParent = { allParents[it] },
+            getSource = { null }
+        )
+
+        assertTrue("Fallback root 1 must be scanned", fallback1Scanned)
+        assertFalse("Fallback root 2 must NOT be scanned because at most one distinct fallback root is allowed", fallback2Scanned)
+        assertNull("Result must be null because fallback root 1 was untrusted and no more fallback roots are allowed", result)
+    }
+
+    @Test
+    fun `45 one distinct fallback root can succeed and avoids scanning later roots`() {
+        val (activeRoot, activeChildren, activeParents, _) = buildStandardPetraHierarchy(etaText = null)
+        val (fallback1Root, fallback1Children, fallback1Parents, _) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Abdali Mall"
+        )
+        val (fallback2Root, fallback2Children, fallback2Parents, _) = buildStandardPetraHierarchy(
+            pickupText = "Airport",
+            destinationText = "Abdali Mall"
+        )
+
+        val settings = createSettings(blockedLocations = setOf("Airport"))
+
+        val window1 = createWindow(active = true, focused = false, rootNode = fallback1Root)
+        val window2 = createWindow(active = true, focused = false, rootNode = fallback2Root)
+
+        var fallback1Scanned = false
+        var fallback2Scanned = false
+
+        val allChildren = mutableMapOf<AccessibilityNodeInfo, List<AccessibilityNodeInfo>>()
+        allChildren.putAll(activeChildren)
+        allChildren.putAll(fallback1Children)
+        allChildren.putAll(fallback2Children)
+
+        val allParents = mutableMapOf<AccessibilityNodeInfo, AccessibilityNodeInfo>()
+        allParents.putAll(activeParents)
+        allParents.putAll(fallback1Parents)
+        allParents.putAll(fallback2Parents)
+
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = { activeRoot },
+            getWindows = { listOf(window1, window2) },
+            getChildren = { node ->
+                if (node == fallback1Root) fallback1Scanned = true
+                if (node == fallback2Root) fallback2Scanned = true
+                allChildren[node] ?: emptyList()
+            },
+            getParent = { allParents[it] },
+            getSource = { null }
+        )
+
+        assertTrue("Fallback root 1 must be scanned", fallback1Scanned)
+        assertFalse("Fallback root 2 must NOT be scanned", fallback2Scanned)
+        assertNotNull("Result must succeed from fallback root 1", result)
+        assertEquals("7th Circle", result?.order?.pickupText)
+        assertFalse(result?.blocked == true)
+    }
 }

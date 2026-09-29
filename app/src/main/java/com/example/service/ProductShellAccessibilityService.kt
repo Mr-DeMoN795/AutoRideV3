@@ -261,6 +261,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                             return fallbackResult
                         }
                     }
+                    break
                 }
             }
         }
@@ -386,23 +387,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         if (blockedMatch == null && settings.blockedLocations.any { it.isNotBlank() }) {
             blockedMatch = findPetraBlockedLocationMatch(locationScopeNodes, settings.blockedLocations, getParent)
-            if (blockedMatch == null) {
-                for (rawBlocked in settings.blockedLocations) {
-                    val normBlocked = normalizeLocationText(rawBlocked)
-                    if (normBlocked.isNotEmpty()) {
-                        val normPickup = pickupText?.let { normalizeLocationText(it) }
-                        if (normPickup != null && normPickup.contains(normBlocked)) {
-                            blockedMatch = BlockedLocationMatch(rawBlocked, pickupText)
-                            break
-                        }
-                        val normDest = destinationText?.let { normalizeLocationText(it) }
-                        if (normDest != null && normDest.contains(normBlocked)) {
-                            blockedMatch = BlockedLocationMatch(rawBlocked, destinationText)
-                            break
-                        }
-                    }
-                }
-            }
         }
 
         val order = OrderSnapshot(
