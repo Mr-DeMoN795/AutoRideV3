@@ -198,6 +198,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): PetraScanResult? {
         if (settings.providerMode == ProviderMode.JEENY) return null
 
+        val hasBlockedLocations = settings.blockedLocations.any { it.isNotBlank() }
+
         // 1. event.source fast candidate
         val source = getSource()
         if (source != null && source.packageName?.toString() == PETRA_PACKAGE) {
@@ -229,7 +231,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 isSourceScan = false
             )
             if (rootResult != null) {
-                return rootResult
+                if (!hasBlockedLocations || rootResult.blocked || rootResult.scanComplete) {
+                    return rootResult
+                }
             }
         }
 
@@ -253,9 +257,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         isSourceScan = false
                     )
                     if (fallbackResult != null) {
-                        return fallbackResult
+                        if (!hasBlockedLocations || fallbackResult.blocked || fallbackResult.scanComplete) {
+                            return fallbackResult
+                        }
                     }
-                    break
                 }
             }
         }
@@ -284,6 +289,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         var etaMinutes: Int? = null
         var pickupText: String? = null
         var destinationText: String? = null
+        var blockedMatch: BlockedLocationMatch? = null
         val locationScopeNodes = mutableListOf<AccessibilityNodeInfo>()
 
         while (pending.isNotEmpty() && visited < maxNodes) {
@@ -326,6 +332,28 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     }
                     if (isPetraLocationScopeNode(node, getParent)) {
                         locationScopeNodes.add(node)
+                        if (blockedMatch == null && settings.blockedLocations.any { it.isNotBlank() } &&
+                            node.packageName?.toString() == PETRA_PACKAGE && node.isVisibleToUser && node.isEnabled
+                        ) {
+                            val texts = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+                            for (rawText in texts) {
+                                if (rawText.isBlank()) continue
+                                val normText = normalizeLocationText(rawText)
+                                if (normText.isNotEmpty()) {
+                                    for (rawBlocked in settings.blockedLocations) {
+                                        val normBlocked = normalizeLocationText(rawBlocked)
+                                        if (normBlocked.isNotEmpty() && normText.contains(normBlocked)) {
+                                            blockedMatch = BlockedLocationMatch(
+                                                configuredBlockedText = rawBlocked,
+                                                matchedOrderText = rawText
+                                            )
+                                            break
+                                        }
+                                    }
+                                }
+                                if (blockedMatch != null) break
+                            }
+                        }
                     }
                 }
             }
@@ -339,6 +367,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 pending.add(child)
             }
         }
+
+        val scanComplete = pending.isEmpty()
 
         val finalContainer = orderContainer ?: return null
 
@@ -354,9 +384,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
             return null
         }
 
-        var blockedMatch: BlockedLocationMatch? = null
-        if (settings.blockedLocations.any { it.isNotBlank() }) {
-            blockedMatch = findBlockedLocationMatch(locationScopeNodes, settings.blockedLocations)
+        if (blockedMatch == null && settings.blockedLocations.any { it.isNotBlank() }) {
+            blockedMatch = findPetraBlockedLocationMatch(locationScopeNodes, settings.blockedLocations, getParent)
             if (blockedMatch == null) {
                 for (rawBlocked in settings.blockedLocations) {
                     val normBlocked = normalizeLocationText(rawBlocked)
@@ -392,7 +421,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
             blockedMatch = blockedMatch,
             acceptNode = validAccept,
             rejectNode = rejectCandidate,
-            orderContainer = finalContainer
+            orderContainer = finalContainer,
+            scanComplete = scanComplete
         )
     }
 
@@ -1580,7 +1610,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val blockedMatch: BlockedLocationMatch?,
         val acceptNode: AccessibilityNodeInfo?,
         val rejectNode: AccessibilityNodeInfo?,
-        val orderContainer: AccessibilityNodeInfo
+        val orderContainer: AccessibilityNodeInfo,
+        val scanComplete: Boolean = true
     ) {
         val blocked: Boolean get() = blockedMatch != null
     }
@@ -2097,6 +2128,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
             node: AccessibilityNodeInfo,
             getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
         ): Boolean {
+            if (node.packageName?.toString() != PETRA_PACKAGE) {
+                return false
+            }
             val id = node.viewIdResourceName
             if (id == ID_PETRA_ACCEPT_BUTTON || id == ID_PETRA_REJECT_BUTTON ||
                 id == ID_PETRA_ESTIMATED_TRIP_PRICE || id == ID_PETRA_ESTIMATED_TIME_TO_PICK_UP ||
@@ -2118,6 +2152,43 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 depth++
             }
             return false
+        }
+
+        internal fun findPetraBlockedLocationMatch(
+            nodes: List<AccessibilityNodeInfo>,
+            blockedLocations: Set<String>,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        ): BlockedLocationMatch? {
+            val validBlocked = blockedLocations.mapNotNull { raw ->
+                val norm = normalizeLocationText(raw)
+                if (norm.isNotEmpty()) raw to norm else null
+            }
+            if (validBlocked.isEmpty()) return null
+
+            for (node in nodes) {
+                if (node.packageName?.toString() != PETRA_PACKAGE || !node.isVisibleToUser || !node.isEnabled) {
+                    continue
+                }
+                if (!isPetraLocationScopeNode(node, getParent)) {
+                    continue
+                }
+                val texts = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+                for (rawText in texts) {
+                    if (rawText.isBlank()) continue
+                    val normText = normalizeLocationText(rawText)
+                    if (normText.isNotEmpty()) {
+                        for ((rawBlocked, normBlocked) in validBlocked) {
+                            if (normText.contains(normBlocked)) {
+                                return BlockedLocationMatch(
+                                    configuredBlockedText = rawBlocked,
+                                    matchedOrderText = rawText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return null
         }
 
         internal fun findPetraOrderContainer(
@@ -2145,9 +2216,18 @@ class ProductShellAccessibilityService : AccessibilityService() {
             result: PetraScanResult,
             settings: SettingsSnapshot
         ): Boolean {
-            if (result.blocked) {
+            val hasBlockedLocations = settings.blockedLocations.any { it.isNotBlank() }
+            if (hasBlockedLocations) {
+                if (result.blocked) {
+                    return true
+                }
+                if (!result.scanComplete) {
+                    return false
+                }
+            } else if (result.blocked) {
                 return true
             }
+
             if (OrderMatcher.matches(result.order, settings)) {
                 return true
             }

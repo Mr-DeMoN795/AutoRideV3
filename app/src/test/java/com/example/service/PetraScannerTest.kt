@@ -820,23 +820,33 @@ class PetraScannerTest {
     @Test
     fun `30 window inspection stops at maximum 8`() {
         val settings = createSettings()
-        val windows = (1..15).map {
-            createWindow(active = false, focused = false)
-        }
+        // 9 eligible active/focused windows
+        // Windows 1..8 have null root or non-Petra nodes
+        // Window 9 has a valid Petra order hierarchy
+        val (window9Root, window9Children, window9Parents, _) = buildStandardPetraHierarchy()
+        var window9Inspected = false
 
-        var windowListCalled = false
-        service.acquireAndScanPetra(
+        val windows = (1..8).map {
+            createWindow(active = true, focused = false, rootNode = null)
+        } + createWindow(active = true, focused = false, rootNode = window9Root)
+
+        val result = service.acquireAndScanPetra(
             event = null,
             settings = settings,
             getRoot = { null },
-            getWindows = {
-                windowListCalled = true
-                windows
+            getWindows = { windows },
+            getChildren = { node ->
+                if (node == window9Root) {
+                    window9Inspected = true
+                }
+                window9Children[node] ?: emptyList()
             },
+            getParent = { window9Parents[it] },
             getSource = { null }
         )
 
-        assertTrue(windowListCalled)
+        assertFalse("Window 9 must not be inspected because maximum 8 eligible windows were reached", window9Inspected)
+        assertNull("Result must be null because window 9 with valid order was never reached", result)
     }
 
     @Test
@@ -844,20 +854,26 @@ class PetraScannerTest {
         val (root, children, parents, _) = buildStandardPetraHierarchy(etaText = null) // missing ETA -> incomplete
         val settings = createSettings()
 
+        val window = createWindow(active = true, focused = false, rootNode = root)
+
         var rootScanCount = 0
-        service.scanPetra(
-            root = root,
+        val result = service.acquireAndScanPetra(
+            event = null,
             settings = settings,
-            maxNodes = 256,
-            getChildren = {
-                rootScanCount++
-                children[it] ?: emptyList()
+            getRoot = { root },
+            getWindows = { listOf(window) },
+            getChildren = { node ->
+                if (node == root) {
+                    rootScanCount++
+                }
+                children[node] ?: emptyList()
             },
             getParent = { parents[it] },
-            isSourceScan = false
+            getSource = { null }
         )
 
-        assertTrue(rootScanCount > 0)
+        assertNull(result)
+        assertEquals("activeRoot appearing in windows must not be scanned twice", 1, rootScanCount)
     }
 
     // -------------------------------------------------------------------------
@@ -941,5 +957,227 @@ class PetraScannerTest {
                 )
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // 36-41: Step 14.1.1 Hardening Regressions
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `36 blocked intermediate stop in stop_points_recycler yields blocked match`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Abdali Mall"
+        )
+        val locationCard = children[nodes.container]!!.first { it.viewIdResourceName == ProductShellAccessibilityService.ID_PETRA_LOCATION_DETAILS_CARD_VIEW }
+        val stopRecycler = createNode(id = ProductShellAccessibilityService.ID_PETRA_STOP_POINTS_RECYCLER)
+        val stopItem = createNode(text = "Sweifieh Village")
+
+        val newLocationChildren = children[locationCard]!! + stopRecycler
+        val newChildren = children.toMutableMap()
+        newChildren[locationCard] = newLocationChildren
+        newChildren[stopRecycler] = listOf(stopItem)
+
+        val newParents = parents.toMutableMap()
+        newParents[stopRecycler] = locationCard
+        newParents[stopItem] = stopRecycler
+
+        val settings = createSettings(blockedLocations = setOf("Sweifieh"))
+
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = { root },
+            getChildren = { newChildren[it] ?: emptyList() },
+            getParent = { newParents[it] },
+            getSource = { null }
+        )
+
+        assertNotNull(result)
+        assertTrue(result?.blocked == true)
+        assertEquals("Sweifieh", result?.blockedMatch?.configuredBlockedText)
+        assertEquals("Sweifieh Village", result?.blockedMatch?.matchedOrderText)
+    }
+
+    @Test
+    fun `37 disabled or invisible intermediate stop is NOT matched as blocked`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Abdali Mall"
+        )
+        val locationCard = children[nodes.container]!!.first { it.viewIdResourceName == ProductShellAccessibilityService.ID_PETRA_LOCATION_DETAILS_CARD_VIEW }
+        val stopRecycler = createNode(id = ProductShellAccessibilityService.ID_PETRA_STOP_POINTS_RECYCLER)
+        val stopItemInvisible = createNode(text = "Sweifieh Village", visible = false)
+
+        val newLocationChildren = children[locationCard]!! + stopRecycler
+        val newChildren = children.toMutableMap()
+        newChildren[locationCard] = newLocationChildren
+        newChildren[stopRecycler] = listOf(stopItemInvisible)
+
+        val newParents = parents.toMutableMap()
+        newParents[stopRecycler] = locationCard
+        newParents[stopItemInvisible] = stopRecycler
+
+        val settings = createSettings(blockedLocations = setOf("Sweifieh"))
+
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = { root },
+            getChildren = { newChildren[it] ?: emptyList() },
+            getParent = { newParents[it] },
+            getSource = { null }
+        )
+
+        assertNotNull(result)
+        assertFalse(result?.blocked == true)
+        assertNull(result?.blockedMatch)
+    }
+
+    @Test
+    fun `38 64-node truncation falls back to active root when blocked settings exist`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Abdali Mall"
+        )
+        val extraNodes = (1..70).map { createNode(text = "Extra Node $it") }
+        val newContainerChildren = children[nodes.container]!! + extraNodes
+        val newChildren = children.toMutableMap()
+        newChildren[nodes.container] = newContainerChildren
+        val newParents = parents.toMutableMap()
+        for (extra in extraNodes) {
+            newParents[extra] = nodes.container
+        }
+
+        val settings = createSettings(blockedLocations = setOf("Airport"))
+
+        var activeRootScanned = false
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = {
+                activeRootScanned = true
+                root
+            },
+            getChildren = { newChildren[it] ?: emptyList() },
+            getParent = { newParents[it] },
+            getSource = { nodes.acceptNode }
+        )
+
+        assertNotNull(result)
+        assertTrue("Source scan was truncated and blocked settings exist; active root must be scanned as fallback", activeRootScanned)
+        assertTrue(result?.scanComplete == true)
+    }
+
+    @Test
+    fun `39 256-node truncated authoritative scan returns null when blocked settings exist`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Abdali Mall"
+        )
+        val extraNodes = (1..300).map { createNode(text = "Extra Node $it") }
+        val newContainerChildren = children[nodes.container]!! + extraNodes
+        val newChildren = children.toMutableMap()
+        newChildren[nodes.container] = newContainerChildren
+        val newParents = parents.toMutableMap()
+        for (extra in extraNodes) {
+            newParents[extra] = nodes.container
+        }
+
+        val settings = createSettings(blockedLocations = setOf("Airport"))
+
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = { root },
+            getWindows = { null },
+            getChildren = { newChildren[it] ?: emptyList() },
+            getParent = { newParents[it] },
+            getSource = { null }
+        )
+
+        assertNull("Truncated 256-node scan cannot be trusted when blocked settings exist; must return null", result)
+    }
+
+    @Test
+    fun `40 early blocked match works even when truncated`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "Airport Road",
+            destinationText = "Abdali Mall"
+        )
+        val extraNodes = (1..70).map { createNode(text = "Extra Node $it") }
+        val newChildren = children.toMutableMap()
+        newChildren[nodes.destNode!!] = extraNodes
+        val newParents = parents.toMutableMap()
+        for (extra in extraNodes) {
+            newParents[extra] = nodes.destNode
+        }
+
+        val settings = createSettings(blockedLocations = setOf("Airport"))
+
+        val sourceResult = service.scanPetra(
+            root = nodes.container,
+            settings = settings,
+            maxNodes = ProductShellAccessibilityService.MAX_PETRA_SOURCE_VISITED_NODES,
+            getChildren = { newChildren[it] ?: emptyList() },
+            getParent = { newParents[it] },
+            isSourceScan = true
+        )
+
+        assertNotNull(sourceResult)
+        assertFalse("Source scan should be truncated (scanComplete=false)", sourceResult!!.scanComplete)
+        assertTrue("Early blocked match should be found despite truncation", sourceResult.blocked)
+        assertEquals("Airport", sourceResult.blockedMatch?.configuredBlockedText)
+
+        var activeRootScanned = false
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = {
+                activeRootScanned = true
+                root
+            },
+            getChildren = { newChildren[it] ?: emptyList() },
+            getParent = { newParents[it] },
+            getSource = { nodes.acceptNode }
+        )
+
+        assertNotNull(result)
+        assertTrue(result?.blocked == true)
+        assertFalse("Active root should NOT be scanned because early blocked match was returned immediately", activeRootScanned)
+    }
+
+    @Test
+    fun `41 empty blocked settings retain fast source path even when truncated`() {
+        val (root, children, parents, nodes) = buildStandardPetraHierarchy(
+            pickupText = "7th Circle",
+            destinationText = "Abdali Mall"
+        )
+        val extraNodes = (1..70).map { createNode(text = "Extra Node $it") }
+        val newContainerChildren = children[nodes.container]!! + extraNodes
+        val newChildren = children.toMutableMap()
+        newChildren[nodes.container] = newContainerChildren
+        val newParents = parents.toMutableMap()
+        for (extra in extraNodes) {
+            newParents[extra] = nodes.container
+        }
+
+        val settings = createSettings(blockedLocations = emptySet())
+
+        var activeRootScanned = false
+        val result = service.acquireAndScanPetra(
+            event = null,
+            settings = settings,
+            getRoot = {
+                activeRootScanned = true
+                root
+            },
+            getChildren = { newChildren[it] ?: emptyList() },
+            getParent = { newParents[it] },
+            getSource = { nodes.acceptNode }
+        )
+
+        assertNotNull(result)
+        assertFalse("Active root should NOT be called when blocked settings are empty and source matches", activeRootScanned)
     }
 }
