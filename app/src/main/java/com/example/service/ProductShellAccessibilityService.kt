@@ -123,7 +123,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
             PETRA_PACKAGE -> {
                 if (settings.providerMode == ProviderMode.JEENY) return
 
-                // Future Petra scan.
+                val nowMs = SystemClock.elapsedRealtime()
+                handlePetraEventCycle(event, settings, nowMs)
             }
 
             else -> return
@@ -156,6 +157,243 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         processJeenyScanResult(result, settings, nowMs)
         return true
+    }
+
+    internal fun handlePetraEventCycle(
+        event: AccessibilityEvent?,
+        settings: SettingsSnapshot,
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        getSource: () -> AccessibilityNodeInfo? = { event?.source }
+    ): PetraScanResult? {
+        val result = acquireAndScanPetra(
+            event = event,
+            settings = settings,
+            getRoot = getRoot,
+            getWindows = getWindows,
+            getChildren = getChildren,
+            getParent = getParent,
+            getSource = getSource
+        ) ?: return null
+
+        // Step 14.1: NO ACCEPT OR REJECT CLICKS.
+        return result
+    }
+
+    internal fun acquireAndScanPetra(
+        event: AccessibilityEvent?,
+        settings: SettingsSnapshot,
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        getSource: () -> AccessibilityNodeInfo? = { event?.source }
+    ): PetraScanResult? {
+        if (settings.providerMode == ProviderMode.JEENY) return null
+
+        // 1. event.source fast candidate
+        val source = getSource()
+        if (source != null && source.packageName?.toString() == PETRA_PACKAGE) {
+            val container = findPetraOrderContainer(source, getParent)
+            if (container != null) {
+                val sourceResult = scanPetra(
+                    root = container,
+                    settings = settings,
+                    maxNodes = MAX_PETRA_SOURCE_VISITED_NODES,
+                    getChildren = getChildren,
+                    getParent = getParent,
+                    isSourceScan = true
+                )
+                if (sourceResult != null && isPetraSourceResultSufficient(sourceResult, settings)) {
+                    return sourceResult
+                }
+            }
+        }
+
+        // 2. rootInActiveWindow
+        val activeRoot = getRoot()
+        if (activeRoot != null && activeRoot.packageName?.toString() == PETRA_PACKAGE) {
+            val rootResult = scanPetra(
+                root = activeRoot,
+                settings = settings,
+                maxNodes = MAX_PETRA_VISITED_NODES,
+                getChildren = getChildren,
+                getParent = getParent,
+                isSourceScan = false
+            )
+            if (rootResult != null) {
+                return rootResult
+            }
+        }
+
+        // 3. AccessibilityWindowInfo fallback
+        val windowsList = getWindows()
+        if (!windowsList.isNullOrEmpty()) {
+            var fallbackWindowsInspected = 0
+            for (window in windowsList) {
+                if (!window.isActive && !window.isFocused) continue
+                if (fallbackWindowsInspected >= MAX_PETRA_FALLBACK_WINDOWS) break
+                fallbackWindowsInspected++
+
+                val windowRoot = window.root ?: continue
+                if (windowRoot.packageName?.toString() == PETRA_PACKAGE && windowRoot != activeRoot) {
+                    val fallbackResult = scanPetra(
+                        root = windowRoot,
+                        settings = settings,
+                        maxNodes = MAX_PETRA_VISITED_NODES,
+                        getChildren = getChildren,
+                        getParent = getParent,
+                        isSourceScan = false
+                    )
+                    if (fallbackResult != null) {
+                        return fallbackResult
+                    }
+                    break
+                }
+            }
+        }
+
+        return null
+    }
+
+    internal fun scanPetra(
+        root: AccessibilityNodeInfo,
+        settings: SettingsSnapshot,
+        maxNodes: Int,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        isSourceScan: Boolean
+    ): PetraScanResult? {
+        if (root.packageName?.toString() != PETRA_PACKAGE) return null
+
+        val pending = ArrayDeque<AccessibilityNodeInfo>()
+        pending.add(root)
+        var visited = 0
+
+        var orderContainer: AccessibilityNodeInfo? = if (isSourceScan) root else null
+        var acceptCandidate: AccessibilityNodeInfo? = null
+        var rejectCandidate: AccessibilityNodeInfo? = null
+        var priceMinorUnits: Int? = null
+        var etaMinutes: Int? = null
+        var pickupText: String? = null
+        var destinationText: String? = null
+        val locationScopeNodes = mutableListOf<AccessibilityNodeInfo>()
+
+        while (pending.isNotEmpty() && visited < maxNodes) {
+            val node = pending.removeFirst()
+            visited++
+
+            if (node.packageName?.toString() == PETRA_PACKAGE) {
+                val id = node.viewIdResourceName
+
+                if (!isSourceScan && orderContainer == null && id == ID_PETRA_ACCEPT_REJECT_LAYOUT) {
+                    orderContainer = node
+                }
+
+                if (rejectCandidate == null && isPetraRejectNode(node)) {
+                    rejectCandidate = node
+                }
+
+                val inContainer = orderContainer != null && (node == orderContainer || isDescendantOf(node, orderContainer!!, getParent))
+                if (inContainer) {
+                    if (acceptCandidate == null && isPetraAcceptNode(node)) {
+                        acceptCandidate = node
+                    }
+                    if (priceMinorUnits == null && id == ID_PETRA_ESTIMATED_TRIP_PRICE) {
+                        val raw = node.text?.toString() ?: node.contentDescription?.toString()
+                        priceMinorUnits = parsePriceMinorUnits(raw)
+                    }
+                    if (etaMinutes == null && id == ID_PETRA_ESTIMATED_TIME_TO_PICK_UP) {
+                        val raw = node.text?.toString() ?: node.contentDescription?.toString()
+                        etaMinutes = parseEtaMinutes(raw)
+                    }
+                    if (pickupText == null && id == ID_PETRA_PICK_UP_LOCATION_TITLE_TEXT) {
+                        pickupText = node.text?.toString()?.trim() ?: node.contentDescription?.toString()?.trim()
+                    }
+                    if (destinationText == null) {
+                        if (id == ID_PETRA_DROP_OFF_LOCATION_TITLE_LABEL) {
+                            destinationText = node.text?.toString()?.trim() ?: node.contentDescription?.toString()?.trim()
+                        } else if (id == ID_PETRA_DROP_OFF_LOCATION_DESCRIPTION_LABEL || id == ID_PETRA_DROP_OFF_CONTENT_LAYOUT) {
+                            destinationText = node.text?.toString()?.trim() ?: node.contentDescription?.toString()?.trim()
+                        }
+                    }
+                    if (isPetraLocationScopeNode(node, getParent)) {
+                        locationScopeNodes.add(node)
+                    }
+                }
+            }
+
+            val children = if (getChildren != null) {
+                getChildren(node)
+            } else {
+                (0 until node.childCount).mapNotNull { node.getChild(it) }
+            }
+            for (child in children) {
+                pending.add(child)
+            }
+        }
+
+        val finalContainer = orderContainer ?: return null
+
+        val validAccept = acceptCandidate ?: return null
+        if (validAccept != finalContainer && !isDescendantOf(validAccept, finalContainer, getParent)) {
+            return null
+        }
+
+        val validEta = etaMinutes ?: return null
+
+        val priceRequired = settings.priceCondition.isEnabled && settings.priceCondition.thresholdMinorUnits != null
+        if (priceRequired && priceMinorUnits == null) {
+            return null
+        }
+
+        var blockedMatch: BlockedLocationMatch? = null
+        if (settings.blockedLocations.any { it.isNotBlank() }) {
+            blockedMatch = findBlockedLocationMatch(locationScopeNodes, settings.blockedLocations)
+            if (blockedMatch == null) {
+                for (rawBlocked in settings.blockedLocations) {
+                    val normBlocked = normalizeLocationText(rawBlocked)
+                    if (normBlocked.isNotEmpty()) {
+                        val normPickup = pickupText?.let { normalizeLocationText(it) }
+                        if (normPickup != null && normPickup.contains(normBlocked)) {
+                            blockedMatch = BlockedLocationMatch(rawBlocked, pickupText)
+                            break
+                        }
+                        val normDest = destinationText?.let { normalizeLocationText(it) }
+                        if (normDest != null && normDest.contains(normBlocked)) {
+                            blockedMatch = BlockedLocationMatch(rawBlocked, destinationText)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        val order = OrderSnapshot(
+            provider = Provider.PETRA,
+            priceMinorUnits = priceMinorUnits,
+            etaMinutes = validEta,
+            pickupText = pickupText,
+            destinationText = destinationText,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = rejectCandidate != null
+        )
+
+        return PetraScanResult(
+            order = order,
+            blockedMatch = blockedMatch,
+            acceptNode = validAccept,
+            rejectNode = rejectCandidate,
+            orderContainer = finalContainer
+        )
     }
 
     internal fun acquireAndScanJeeny(
@@ -1337,6 +1575,16 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val blocked: Boolean get() = blockedMatch != null
     }
 
+    data class PetraScanResult(
+        val order: OrderSnapshot,
+        val blockedMatch: BlockedLocationMatch?,
+        val acceptNode: AccessibilityNodeInfo?,
+        val rejectNode: AccessibilityNodeInfo?,
+        val orderContainer: AccessibilityNodeInfo
+    ) {
+        val blocked: Boolean get() = blockedMatch != null
+    }
+
     companion object {
         private const val PREFS_NAME = "taxi_clicker_prefs"
 
@@ -1354,6 +1602,23 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val POST_ACCEPT_SOUND_DELAY_MS = 2000L
         const val POST_ACCEPT_DIRECTIONS_DELAY_MS = 3000L
         const val MAX_POST_ACCEPT_CONFIRMATION_NODES = 128
+
+        const val MAX_PETRA_SOURCE_VISITED_NODES = 64
+        const val MAX_PETRA_VISITED_NODES = 256
+        const val MAX_PETRA_FALLBACK_WINDOWS = 8
+        const val MAX_PETRA_ORDER_ANCESTOR_DEPTH = 12
+
+        const val ID_PETRA_ACCEPT_REJECT_LAYOUT = "com.PetraRide_Captain:id/accept_reject_layout"
+        const val ID_PETRA_ESTIMATED_TRIP_PRICE = "com.PetraRide_Captain:id/estimated_trip_price"
+        const val ID_PETRA_ESTIMATED_TIME_TO_PICK_UP = "com.PetraRide_Captain:id/estimated_time_to_pick_up"
+        const val ID_PETRA_LOCATION_DETAILS_CARD_VIEW = "com.PetraRide_Captain:id/location_details_card_view"
+        const val ID_PETRA_PICK_UP_LOCATION_TITLE_TEXT = "com.PetraRide_Captain:id/pick_up_location_title_text"
+        const val ID_PETRA_STOP_POINTS_RECYCLER = "com.PetraRide_Captain:id/stop_points_recycler"
+        const val ID_PETRA_DROP_OFF_CONTENT_LAYOUT = "com.PetraRide_Captain:id/drop_off_content_layout"
+        const val ID_PETRA_DROP_OFF_LOCATION_TITLE_LABEL = "com.PetraRide_Captain:id/drop_off_location_title_label"
+        const val ID_PETRA_DROP_OFF_LOCATION_DESCRIPTION_LABEL = "com.PetraRide_Captain:id/drop_off_location_description_label"
+        const val ID_PETRA_ACCEPT_BUTTON = "com.PetraRide_Captain:id/accept_button"
+        const val ID_PETRA_REJECT_BUTTON = "com.PetraRide_Captain:id/reject_button"
 
         private val RELEVANT_PREF_KEYS = setOf(
             "price_condition",
@@ -1780,6 +2045,124 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         internal fun buildJeenyOrderFingerprint(order: OrderSnapshot): String {
             return "${order.provider}|${order.priceMinorUnits}|${order.etaMinutes}"
+        }
+
+        val PETRA_LOCATION_IDS = setOf(
+            ID_PETRA_PICK_UP_LOCATION_TITLE_TEXT,
+            ID_PETRA_STOP_POINTS_RECYCLER,
+            ID_PETRA_DROP_OFF_CONTENT_LAYOUT,
+            ID_PETRA_DROP_OFF_LOCATION_TITLE_LABEL,
+            ID_PETRA_DROP_OFF_LOCATION_DESCRIPTION_LABEL
+        )
+
+        val PETRA_LOCATION_CONTAINER_IDS = setOf(
+            ID_PETRA_LOCATION_DETAILS_CARD_VIEW,
+            ID_PETRA_STOP_POINTS_RECYCLER,
+            ID_PETRA_DROP_OFF_CONTENT_LAYOUT
+        )
+
+        internal fun isPetraAcceptNode(node: AccessibilityNodeInfo): Boolean {
+            if (node.packageName?.toString() != PETRA_PACKAGE) return false
+            if (!node.isEnabled || !node.isVisibleToUser) return false
+            val id = node.viewIdResourceName
+            if (id == ID_PETRA_ACCEPT_BUTTON) return true
+            val text = node.text?.toString()?.trim()
+            val desc = node.contentDescription?.toString()?.trim()
+            return isPetraAcceptLabel(text) || isPetraAcceptLabel(desc)
+        }
+
+        internal fun isPetraAcceptLabel(raw: String?): Boolean {
+            if (raw == null) return false
+            val lower = raw.trim().lowercase()
+            return lower == "accept" || lower == "قبول"
+        }
+
+        internal fun isPetraRejectNode(node: AccessibilityNodeInfo): Boolean {
+            if (node.packageName?.toString() != PETRA_PACKAGE) return false
+            if (!node.isEnabled || !node.isVisibleToUser) return false
+            val id = node.viewIdResourceName
+            if (id == ID_PETRA_REJECT_BUTTON) return true
+            val text = node.text?.toString()?.trim()
+            val desc = node.contentDescription?.toString()?.trim()
+            return isPetraRejectLabel(text) || isPetraRejectLabel(desc)
+        }
+
+        internal fun isPetraRejectLabel(raw: String?): Boolean {
+            if (raw == null) return false
+            val lower = raw.trim().lowercase()
+            return lower == "reject" || lower == "رفض"
+        }
+
+        internal fun isPetraLocationScopeNode(
+            node: AccessibilityNodeInfo,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        ): Boolean {
+            val id = node.viewIdResourceName
+            if (id == ID_PETRA_ACCEPT_BUTTON || id == ID_PETRA_REJECT_BUTTON ||
+                id == ID_PETRA_ESTIMATED_TRIP_PRICE || id == ID_PETRA_ESTIMATED_TIME_TO_PICK_UP ||
+                isPetraAcceptNode(node) || isPetraRejectNode(node)
+            ) {
+                return false
+            }
+
+            if (id in PETRA_LOCATION_IDS) return true
+
+            var current = getParent(node)
+            var depth = 0
+            while (current != null && depth < 6) {
+                val parentId = current.viewIdResourceName
+                if (parentId in PETRA_LOCATION_CONTAINER_IDS) {
+                    return true
+                }
+                current = getParent(current)
+                depth++
+            }
+            return false
+        }
+
+        internal fun findPetraOrderContainer(
+            source: AccessibilityNodeInfo,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        ): AccessibilityNodeInfo? {
+            if (source.packageName?.toString() != PETRA_PACKAGE) return null
+            if (source.viewIdResourceName == ID_PETRA_ACCEPT_REJECT_LAYOUT) return source
+
+            var current = getParent(source)
+            var depth = 0
+            while (current != null && depth < MAX_PETRA_ORDER_ANCESTOR_DEPTH) {
+                if (current.packageName?.toString() == PETRA_PACKAGE &&
+                    current.viewIdResourceName == ID_PETRA_ACCEPT_REJECT_LAYOUT
+                ) {
+                    return current
+                }
+                current = getParent(current)
+                depth++
+            }
+            return null
+        }
+
+        internal fun isPetraSourceResultSufficient(
+            result: PetraScanResult,
+            settings: SettingsSnapshot
+        ): Boolean {
+            if (result.blocked) {
+                return true
+            }
+            if (OrderMatcher.matches(result.order, settings)) {
+                return true
+            }
+            if (!settings.rejectNonMatching) {
+                return true
+            }
+            return result.rejectNode != null
+        }
+
+        internal fun buildPetraOrderFingerprint(order: OrderSnapshot): String {
+            val priceStr = order.priceMinorUnits?.toString() ?: "null"
+            val etaStr = order.etaMinutes?.toString() ?: "null"
+            val pickupNorm = order.pickupText?.let { normalizeLocationText(it) } ?: "null"
+            val destNorm = order.destinationText?.let { normalizeLocationText(it) } ?: "null"
+            return "PETRA|$priceStr|$etaStr|$pickupNorm|$destNorm"
         }
 
         internal fun isClearlyDifferentOrder(fingerprintA: String?, fingerprintB: String?): Boolean {
