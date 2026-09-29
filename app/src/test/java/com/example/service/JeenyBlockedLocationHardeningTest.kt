@@ -353,12 +353,12 @@ class JeenyBlockedLocationHardeningTest {
         assertEquals(1, popupCount)
         assertNotNull(service.activeBlockedOrderKey)
 
-        // Non-blocked order arrives (or screen clears)
+        // Non-blocked different order arrives
         val cleanResult = JeenyScanResult(
             order = OrderSnapshot(
                 provider = Provider.JEENY,
-                priceMinorUnits = 350,
-                etaMinutes = 5,
+                priceMinorUnits = 500,
+                etaMinutes = 8,
                 pickupText = null,
                 destinationText = null,
                 orderIdentity = null,
@@ -393,5 +393,274 @@ class JeenyBlockedLocationHardeningTest {
         val service = ProductShellAccessibilityService()
         service.activeBlockedOrderKey = "ACCEPT|JEENY|350|5|100,100,400,200|Airport"
         assertTrue(service.activeBlockedOrderKey is String)
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 12.4.1 Tests A - F: Blocked Popup Dedupe & Resilience
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `17 test A same blocked order and same fingerprint yields popup once`() {
+        val service = ProductShellAccessibilityService()
+        val settings = createSettings(blocked = setOf("Airport"))
+        val card = createNode("Card")
+        val acceptNode = createNode("Accept Offer", bounds = Rect(100, 100, 400, 200))
+
+        val order = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 350,
+            etaMinutes = 5,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+
+        val scanResult1 = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Airport", "Queen Alia Airport"),
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+        val scanResult2 = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Airport", "Queen Alia Airport"),
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+
+        var popupCount = 0
+        service.blockedNotificationListener = { _, _ -> popupCount++ }
+
+        service.processJeenyScanResult(scanResult1, settings, nowMs = 1000L)
+        service.processJeenyScanResult(scanResult2, settings, nowMs = 1200L)
+
+        assertEquals(1, popupCount)
+        assertEquals("JEENY|350|5", service.activeBlockedOrderFingerprint)
+    }
+
+    @Test
+    fun `18 test B same blocked order with moved Accept bounds still pops up only once`() {
+        val service = ProductShellAccessibilityService()
+        val settings = createSettings(blocked = setOf("Airport"))
+        val card = createNode("Card")
+
+        val order = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 350,
+            etaMinutes = 5,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+
+        val acceptNode1 = createNode("Accept Offer", bounds = Rect(100, 100, 400, 200))
+        val acceptNode2 = createNode("Accept Offer", bounds = Rect(120, 150, 420, 250))
+
+        val scanResult1 = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Airport", "Queen Alia Airport"),
+            acceptNode = acceptNode1,
+            rejectNode = null,
+            orderContainer = card
+        )
+        val scanResult2 = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Airport", "Queen Alia Airport"),
+            acceptNode = acceptNode2,
+            rejectNode = null,
+            orderContainer = card
+        )
+
+        var popupCount = 0
+        service.blockedNotificationListener = { _, _ -> popupCount++ }
+
+        service.processJeenyScanResult(scanResult1, settings, nowMs = 1000L)
+        assertEquals(1, popupCount)
+
+        service.processJeenyScanResult(scanResult2, settings, nowMs = 1200L)
+        assertEquals(1, popupCount)
+    }
+
+    @Test
+    fun `19 test C temporary root or scan failure retains activeBlockedOrderFingerprint`() {
+        val service = ProductShellAccessibilityService()
+        val settings = createSettings(blocked = setOf("Airport"))
+        val card = createNode("Card")
+        val acceptNode = createNode("Accept Offer")
+
+        val order = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 350,
+            etaMinutes = 5,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+
+        val scanResult = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Airport", "Queen Alia Airport"),
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+
+        service.processJeenyScanResult(scanResult, settings, nowMs = 1000L)
+        assertEquals("JEENY|350|5", service.activeBlockedOrderFingerprint)
+
+        // Temporary root failure (roots empty) must not clear blocked fingerprint
+        service.checkAndClearSuppressionOnOfferAbsent(getRoot = { null }, getWindows = { null })
+        assertEquals("JEENY|350|5", service.activeBlockedOrderFingerprint)
+    }
+
+    @Test
+    fun `20 test D same blocked order after temporary failure yields total one popup`() {
+        val service = ProductShellAccessibilityService()
+        val settings = createSettings(blocked = setOf("Airport"))
+        val card = createNode("Card")
+        val acceptNode = createNode("Accept Offer")
+
+        val order = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 350,
+            etaMinutes = 5,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+
+        val scanResult = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Airport", "Queen Alia Airport"),
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+
+        var popupCount = 0
+        service.blockedNotificationListener = { _, _ -> popupCount++ }
+
+        service.processJeenyScanResult(scanResult, settings, nowMs = 1000L)
+        assertEquals(1, popupCount)
+        assertEquals("JEENY|350|5", service.activeBlockedOrderFingerprint)
+
+        // Temporary failure
+        service.checkAndClearSuppressionOnOfferAbsent(getRoot = { null }, getWindows = { null })
+        assertEquals("JEENY|350|5", service.activeBlockedOrderFingerprint)
+
+        // Same blocked order re-scanned
+        service.processJeenyScanResult(scanResult, settings, nowMs = 2000L)
+        assertEquals(1, popupCount)
+    }
+
+    @Test
+    fun `21 test E same order matching two blocked keywords shows only one popup`() {
+        val service = ProductShellAccessibilityService()
+        val settings = createSettings(blocked = setOf("Airport", "Queen Alia"))
+        val card = createNode("Card")
+        val acceptNode = createNode("Accept Offer")
+
+        val order = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 350,
+            etaMinutes = 5,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+
+        val scanResult1 = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Airport", "Queen Alia Airport"),
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+        val scanResult2 = JeenyScanResult(
+            order = order,
+            blockedMatch = BlockedLocationMatch("Queen Alia", "Queen Alia Airport"),
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+
+        var popupCount = 0
+        service.blockedNotificationListener = { _, _ -> popupCount++ }
+
+        service.processJeenyScanResult(scanResult1, settings, nowMs = 1000L)
+        assertEquals(1, popupCount)
+
+        // Same order matches second blocked keyword -> popup dedupe remains at 1
+        service.processJeenyScanResult(scanResult2, settings, nowMs = 1200L)
+        assertEquals(1, popupCount)
+    }
+
+    @Test
+    fun `22 test F clearly different order resets blocked state allowing new blocked order popup`() {
+        val service = ProductShellAccessibilityService()
+        val settings = createSettings(blocked = setOf("Airport"))
+        val card = createNode("Card")
+        val acceptNode = createNode("Accept Offer")
+
+        val blockedOrder1 = JeenyScanResult(
+            order = OrderSnapshot(
+                provider = Provider.JEENY,
+                priceMinorUnits = 350,
+                etaMinutes = 5,
+                pickupText = null,
+                destinationText = null,
+                orderIdentity = null,
+                acceptAvailable = true,
+                rejectAvailable = false
+            ),
+            blockedMatch = BlockedLocationMatch("Airport", "Airport Road"),
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+
+        var popupCount = 0
+        service.blockedNotificationListener = { _, _ -> popupCount++ }
+
+        service.processJeenyScanResult(blockedOrder1, settings, nowMs = 1000L)
+        assertEquals(1, popupCount)
+        assertEquals("JEENY|350|5", service.activeBlockedOrderFingerprint)
+
+        // Clearly different order arrives (unblocked, price 500, eta 10)
+        val differentOrder = JeenyScanResult(
+            order = OrderSnapshot(
+                provider = Provider.JEENY,
+                priceMinorUnits = 500,
+                etaMinutes = 10,
+                pickupText = null,
+                destinationText = null,
+                orderIdentity = null,
+                acceptAvailable = true,
+                rejectAvailable = false
+            ),
+            blockedMatch = null,
+            acceptNode = acceptNode,
+            rejectNode = null,
+            orderContainer = card
+        )
+
+        service.processJeenyScanResult(differentOrder, settings, nowMs = 2000L)
+        assertNull(service.activeBlockedOrderFingerprint)
+
+        // New blocked order arrives
+        service.processJeenyScanResult(blockedOrder1, settings, nowMs = 3000L)
+        assertEquals(2, popupCount)
     }
 }

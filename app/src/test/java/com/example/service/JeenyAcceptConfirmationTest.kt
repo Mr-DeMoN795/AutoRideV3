@@ -15,6 +15,7 @@ import com.example.service.ProductShellAccessibilityService.JeenyActionType
 import com.example.service.ProductShellAccessibilityService.PendingAcceptOutcome
 import com.example.service.ProductShellAccessibilityService.PendingJeenyAction
 import com.example.service.ProductShellAccessibilityService.PostAcceptScanResult
+import com.example.service.ProductShellAccessibilityService.JeenyScanResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -869,19 +870,20 @@ class JeenyAcceptConfirmationTest {
         val offerNode = createValidNode("Accept Offer")
         val directionsNode = createValidNode("Directions")
 
+        val childrenMap = mapOf(
+            fullRoot to listOf(offerNode, directionsNode)
+        )
+
         val confirmed = service.acquireAndCheckConfirmation(
             event = null,
             nowMs = 1500L,
-            getRoot = { fullRoot }
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it] ?: emptyList() }
         )
 
-        // fullRoot contains offerNode and directionsNode via scanPostAcceptConfirmation
-        val scan = ProductShellAccessibilityService.scanPostAcceptConfirmation(
-            root = fullRoot,
-            getChildren = { if (it == fullRoot) listOf(offerNode, directionsNode) else emptyList() }
-        )
-        assertFalse(service.processJeenyConfirmation(scan, nowMs = 1500L))
+        assertFalse(confirmed)
         assertEquals(0, service.acceptConfirmationCount)
+        assertNotNull(service.pendingJeenyAction)
     }
 
     @Test
@@ -1036,5 +1038,141 @@ class JeenyAcceptConfirmationTest {
         assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
         assertNotNull(service.pendingJeenyAction)
         assertEquals(orderFingerprint, service.pendingJeenyAction?.orderFingerprint)
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 12.4.1 Tests G - J: Confirmation Hardening & Action Key Invariants
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `49 test G Directions found but scanComplete false is NOT confirmed and pending retained`() {
+        val service = ProductShellAccessibilityService()
+        val orderFingerprint = "JEENY|350|5"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = orderFingerprint,
+            dispatchedAtMs = 1000L
+        )
+
+        val scan = PostAcceptScanResult(
+            offerPresent = false,
+            directionsPresent = true,
+            visitedCount = 128,
+            scanComplete = false // Scan did not complete (e.g. exceeded node limit)
+        )
+
+        val decision = ProductShellAccessibilityService.evaluateAcceptConfirmation(
+            pending = service.pendingJeenyAction,
+            scanResult = scan,
+            nowMs = 1500L
+        )
+
+        assertEquals(AcceptConfirmationDecision.AWAITING_DIRECTIONS, decision)
+
+        val processed = service.processJeenyConfirmation(scan, nowMs = 1500L)
+        assertFalse(processed)
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `50 test H pending Accept times out at 3001 ms sets expiredJeenyAcceptFingerprint and same order cannot Accept again`() {
+        val service = ProductShellAccessibilityService()
+        val orderFingerprint = "JEENY|350|5"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = orderFingerprint,
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Container")
+        val outcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 4001L, // 3001 ms elapsed (> 3000 ms)
+            getRoot = { fullRoot }
+        )
+
+        assertEquals(PendingAcceptOutcome.EXPIRED_CLEARED, outcome)
+        assertNull(service.pendingJeenyAction)
+        assertEquals(orderFingerprint, service.expiredJeenyAcceptFingerprint)
+
+        // Same still-visible order attempts to process
+        val order = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 350,
+            etaMinutes = 5,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+        val scanResult = JeenyScanResult(
+            order = order,
+            blockedMatch = null,
+            acceptNode = createValidNode("Accept Offer"),
+            rejectNode = null,
+            orderContainer = fullRoot
+        )
+
+        service.processJeenyScanResult(scanResult, defaultSettings, nowMs = 4050L)
+
+        // Must NOT accept again!
+        assertNull(service.pendingJeenyAction)
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `51 test I actionKey changes when bounds change but orderFingerprint stays identical`() {
+        val bounds1 = Rect(100, 100, 400, 200)
+        val bounds2 = Rect(120, 150, 420, 250)
+
+        val actionKey1 = ProductShellAccessibilityService.buildJeenyActionKey(
+            JeenyActionType.ACCEPT,
+            defaultOrder,
+            bounds1
+        )
+        val actionKey2 = ProductShellAccessibilityService.buildJeenyActionKey(
+            JeenyActionType.ACCEPT,
+            defaultOrder,
+            bounds2
+        )
+
+        val fingerprint1 = ProductShellAccessibilityService.buildJeenyOrderFingerprint(defaultOrder)
+        val fingerprint2 = ProductShellAccessibilityService.buildJeenyOrderFingerprint(defaultOrder)
+
+        // actionKey must reflect bounds for gesture/click debounce
+        assertFalse(actionKey1 == actionKey2)
+        assertTrue(actionKey1.contains("100,100,400,200"))
+        assertTrue(actionKey2.contains("120,150,420,250"))
+
+        // orderFingerprint must NOT reflect bounds
+        assertEquals(fingerprint1, fingerprint2)
+        assertEquals("JEENY|350|5", fingerprint1)
+        assertFalse(fingerprint1.contains("100"))
+    }
+
+    @Test
+    fun `52 test J multi-root root 1 Directions and root 2 Accept Offer is NOT confirmed`() {
+        val service = ProductShellAccessibilityService()
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "test_key",
+            dispatchedAtMs = 1000L
+        )
+
+        val root1 = createValidNode("Directions")
+        val root2 = createValidNode("Accept Offer")
+
+        val multiScan = service.scanAuthoritativeConfirmation(listOf(root1, root2))
+        assertTrue(multiScan.offerPresent)
+        assertFalse(multiScan.allScansComplete)
+
+        // Negative confirmation evaluation
+        val confirmed = !multiScan.offerPresent && multiScan.directionsPresent && multiScan.allScansComplete
+        assertFalse(confirmed)
+        assertEquals(0, service.acceptConfirmationCount)
+        assertNotNull(service.pendingJeenyAction)
     }
 }

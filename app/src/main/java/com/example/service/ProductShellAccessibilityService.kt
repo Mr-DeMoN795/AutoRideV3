@@ -69,6 +69,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         pendingJeenyAction = null
         expiredJeenyAcceptFingerprint = null
         activeBlockedOrderFingerprint = null
+        activeBlockedConfiguredText = null
         lastJeenyActionKey = null
         lastJeenyActionAtMs = 0L
     }
@@ -521,6 +522,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     internal var activeBlockedOrderFingerprint: String? = null
+    internal var activeBlockedConfiguredText: String? = null
     internal var activeBlockedOrderKey: String?
         get() = activeBlockedOrderFingerprint
         set(value) { activeBlockedOrderFingerprint = value }
@@ -548,19 +550,21 @@ class ProductShellAccessibilityService : AccessibilityService() {
         nowMs: Long
     ) {
         if (result.blockedMatch != null) {
-            val blockedFingerprint = buildBlockedOrderFingerprint(result.order, result.blockedMatch.configuredBlockedText)
-            if (activeBlockedOrderFingerprint != blockedFingerprint) {
-                activeBlockedOrderFingerprint = blockedFingerprint
-                showBlockedLocationNotification(result.blockedMatch, blockedFingerprint)
+            val currentOrderFingerprint = buildJeenyOrderFingerprint(result.order)
+            if (activeBlockedOrderFingerprint != currentOrderFingerprint) {
+                activeBlockedOrderFingerprint = currentOrderFingerprint
+                activeBlockedConfiguredText =
+                    normalizeLocationText(result.blockedMatch.configuredBlockedText)
+                showBlockedLocationNotification(result.blockedMatch, currentOrderFingerprint)
             }
             return
         }
 
         if (activeBlockedOrderFingerprint != null) {
             val currentFingerprint = buildJeenyOrderFingerprint(result.order)
-            val blockedOrderPart = activeBlockedOrderFingerprint?.substringBefore('|')
-            if (isClearlyDifferentOrder(currentFingerprint, blockedOrderPart)) {
+            if (isClearlyDifferentOrder(currentFingerprint, activeBlockedOrderFingerprint)) {
                 activeBlockedOrderFingerprint = null
+                activeBlockedConfiguredText = null
             }
         }
 
@@ -737,6 +741,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (!multiScan.offerPresent && multiScan.allScansComplete) {
             expiredJeenyAcceptFingerprint = null
             activeBlockedOrderFingerprint = null
+            activeBlockedConfiguredText = null
         }
     }
 
