@@ -19,6 +19,11 @@ import android.util.Log
 object SoundHelper {
     private const val TAG = "SoundHelper"
 
+    internal var onPreloadListener: (() -> Unit)? = null
+    internal var onStopListener: (() -> Unit)? = null
+    internal var onReleaseListener: (() -> Unit)? = null
+    internal var onPlayListener: (() -> Unit)? = null
+
     private var soundPool: SoundPool? = null
     private var soundId: Int = 0
     private var streamId: Int = 0
@@ -27,6 +32,7 @@ object SoundHelper {
 
     @Synchronized
     fun preload(context: Context) {
+        onPreloadListener?.invoke()
         if (soundPool != null) return
 
         val rawId = runCatching { com.example.R.raw.accept_sound }
@@ -78,6 +84,7 @@ object SoundHelper {
 
     @Synchronized
     fun playAcceptSound(context: Context) {
+        onPlayListener?.invoke()
         if (soundPool == null) preload(context)
 
         val pool = soundPool
@@ -102,6 +109,7 @@ object SoundHelper {
 
     @Synchronized
     fun stopAcceptSound() {
+        onStopListener?.invoke()
         pendingPlay = false
         val pool = soundPool ?: return
         if (streamId != 0) {
@@ -112,6 +120,7 @@ object SoundHelper {
 
     @Synchronized
     fun release() {
+        onReleaseListener?.invoke()
         pendingPlay = false
         streamId = 0
         soundId = 0

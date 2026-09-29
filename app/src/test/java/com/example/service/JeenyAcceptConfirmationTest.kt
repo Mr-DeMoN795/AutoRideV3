@@ -3,10 +3,16 @@ package com.example.service
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.automation.OrderSnapshot
+import com.example.automation.PriceComparison
+import com.example.automation.PriceCondition
 import com.example.automation.Provider
+import com.example.automation.ProviderMode
+import com.example.automation.SettingsSnapshot
+import com.example.automation.TimeCondition
 import com.example.service.ProductShellAccessibilityService.AcceptConfirmationDecision
 import com.example.service.ProductShellAccessibilityService.ActionDispatchResult
 import com.example.service.ProductShellAccessibilityService.JeenyActionType
+import com.example.service.ProductShellAccessibilityService.PendingAcceptOutcome
 import com.example.service.ProductShellAccessibilityService.PendingJeenyAction
 import com.example.service.ProductShellAccessibilityService.PostAcceptScanResult
 import org.junit.Assert.assertEquals
@@ -32,6 +38,16 @@ class JeenyAcceptConfirmationTest {
         orderIdentity = null,
         acceptAvailable = true,
         rejectAvailable = true
+    )
+
+    private val defaultSettings = SettingsSnapshot(
+        providerMode = ProviderMode.ALL_SUPPORTED,
+        priceCondition = PriceCondition(isEnabled = false, comparison = PriceComparison.GREATER_OR_EQUAL, thresholdMinorUnits = null),
+        timeCondition = TimeCondition(thresholdMinutes = null),
+        blockedLocations = emptySet(),
+        rejectNonMatching = false,
+        soundOnAccept = true,
+        autoOpenMap = false
     )
 
     private fun createValidNode(
@@ -706,5 +722,319 @@ class JeenyAcceptConfirmationTest {
 
         assertFalse(scan.directionsPresent)
         assertFalse(scan.offerPresent)
+    }
+
+    // -------------------------------------------------------------------------
+    // 40-48: Step 12.3 — Pending Accept Lifecycle & Full Root Confirmation
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `40 same offer event at 100 ms retains pending and prevents second Accept`() {
+        val service = ProductShellAccessibilityService()
+        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = orderKey,
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Container")
+        val card = createValidNode("Card", bounds = Rect(50, 50, 500, 600))
+        val acceptNode = createValidNode("Accept Offer", bounds = Rect(100, 100, 400, 200))
+        val etaNode = createValidNode("5 mins", bounds = Rect(100, 210, 300, 250))
+        val priceNode = createValidNode("Estimated Fare 3.50 JOD", bounds = Rect(100, 260, 300, 300))
+
+        val parentMap = mapOf(
+            card to fullRoot,
+            acceptNode to card,
+            etaNode to card,
+            priceNode to card
+        )
+
+        val childrenMap = mapOf(
+            fullRoot to listOf(card),
+            card to listOf(acceptNode, priceNode, etaNode)
+        )
+
+        val outcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1100L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it] ?: emptyList() },
+            getParent = { parentMap[it] }
+        )
+
+        assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals(orderKey, service.pendingJeenyAction?.orderKey)
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `41 same offer event at 700 ms retains pending and prevents second Accept`() {
+        val service = ProductShellAccessibilityService()
+        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = orderKey,
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Container")
+        val card = createValidNode("Card", bounds = Rect(50, 50, 500, 600))
+        val acceptNode = createValidNode("Accept Offer", bounds = Rect(100, 100, 400, 200))
+        val etaNode = createValidNode("5 mins", bounds = Rect(100, 210, 300, 250))
+        val priceNode = createValidNode("Estimated Fare 3.50 JOD", bounds = Rect(100, 260, 300, 300))
+
+        val parentMap = mapOf(
+            card to fullRoot,
+            acceptNode to card,
+            etaNode to card,
+            priceNode to card
+        )
+
+        val childrenMap = mapOf(
+            fullRoot to listOf(card),
+            card to listOf(acceptNode, priceNode, etaNode)
+        )
+
+        val outcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1700L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it] ?: emptyList() },
+            getParent = { parentMap[it] }
+        )
+
+        assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `42 same offer event at 751 ms retains pending and prevents second Accept even after duplicate guard expires`() {
+        val service = ProductShellAccessibilityService()
+        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = orderKey,
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Container")
+        val card = createValidNode("Card", bounds = Rect(50, 50, 500, 600))
+        val acceptNode = createValidNode("Accept Offer", bounds = Rect(100, 100, 400, 200))
+        val etaNode = createValidNode("5 mins", bounds = Rect(100, 210, 300, 250))
+        val priceNode = createValidNode("Estimated Fare 3.50 JOD", bounds = Rect(100, 260, 300, 300))
+
+        val parentMap = mapOf(
+            card to fullRoot,
+            acceptNode to card,
+            etaNode to card,
+            priceNode to card
+        )
+
+        val childrenMap = mapOf(
+            fullRoot to listOf(card),
+            card to listOf(acceptNode, priceNode, etaNode)
+        )
+
+        val outcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1751L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it] ?: emptyList() },
+            getParent = { parentMap[it] }
+        )
+
+        assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals(orderKey, service.pendingJeenyAction?.orderKey)
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `43 pending Accept + source subtree contains Directions + full root contains offer is NOT confirmed`() {
+        val service = ProductShellAccessibilityService()
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = "test_key",
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Root")
+        val offerNode = createValidNode("Accept Offer")
+        val directionsNode = createValidNode("Directions")
+
+        val confirmed = service.acquireAndCheckConfirmation(
+            event = null,
+            nowMs = 1500L,
+            getRoot = { fullRoot }
+        )
+
+        // fullRoot contains offerNode and directionsNode via scanPostAcceptConfirmation
+        val scan = ProductShellAccessibilityService.scanPostAcceptConfirmation(
+            root = fullRoot,
+            getChildren = { if (it == fullRoot) listOf(offerNode, directionsNode) else emptyList() }
+        )
+        assertFalse(service.processJeenyConfirmation(scan, nowMs = 1500L))
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `44 pending Accept + full root offer absent + full root Directions present is confirmed`() {
+        val service = ProductShellAccessibilityService()
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = "order_confirmed_123",
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Directions")
+        val confirmed = service.acquireAndCheckConfirmation(
+            event = null,
+            nowMs = 1500L,
+            getRoot = { fullRoot }
+        )
+
+        assertTrue(confirmed)
+        assertEquals(1, service.acceptConfirmationCount)
+        assertEquals("order_confirmed_123", service.lastConfirmedAcceptOrderKey)
+        assertNull(service.pendingJeenyAction)
+    }
+
+    @Test
+    fun `45 pending Accept + source Directions + no usable full Jeeny root is NOT confirmed`() {
+        val service = ProductShellAccessibilityService()
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = "test_key",
+            dispatchedAtMs = 1000L
+        )
+
+        val confirmed = service.acquireAndCheckConfirmation(
+            event = null,
+            nowMs = 1500L,
+            getRoot = { null },
+            getWindows = { null }
+        )
+
+        assertFalse(confirmed)
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `46 pending Accept + full root offer absent + no Directions retains pending`() {
+        val service = ProductShellAccessibilityService()
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = "test_key",
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Blank Screen")
+        val confirmed = service.acquireAndCheckConfirmation(
+            event = null,
+            nowMs = 1500L,
+            getRoot = { fullRoot }
+        )
+
+        assertFalse(confirmed)
+        val outcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1500L,
+            getRoot = { fullRoot }
+        )
+        assertEquals(PendingAcceptOutcome.AWAITING_CONFIRMATION, outcome)
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals(0, service.acceptConfirmationCount)
+    }
+
+    @Test
+    fun `47 clearly different current order key clears old pending and processes new order`() {
+        val service = ProductShellAccessibilityService()
+        val oldOrderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = oldOrderKey,
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Container")
+        val card = createValidNode("Card", bounds = Rect(50, 50, 500, 600))
+        val acceptNode = createValidNode("Accept Offer", bounds = Rect(200, 200, 500, 300))
+        val etaNode = createValidNode("3 mins", bounds = Rect(200, 310, 400, 350))
+        val priceNode = createValidNode("5.00 JOD", bounds = Rect(200, 360, 400, 400))
+
+        val parentMap = mapOf(
+            card to fullRoot,
+            acceptNode to card,
+            etaNode to card,
+            priceNode to card
+        )
+
+        val childrenMap = mapOf(
+            fullRoot to listOf(card),
+            card to listOf(acceptNode, etaNode, priceNode)
+        )
+
+        val outcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1500L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it] ?: emptyList() },
+            getParent = { parentMap[it] }
+        )
+
+        assertEquals(PendingAcceptOutcome.NEW_OFFER_PROCESSED, outcome)
+        assertNull(service.pendingJeenyAction)
+    }
+
+    @Test
+    fun `48 same order key preserves old pending`() {
+        val service = ProductShellAccessibilityService()
+        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        service.pendingJeenyAction = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderKey = orderKey,
+            dispatchedAtMs = 1000L
+        )
+
+        val fullRoot = createValidNode("Container")
+        val card = createValidNode("Card", bounds = Rect(50, 50, 500, 600))
+        val acceptNode = createValidNode("Accept Offer", bounds = Rect(100, 100, 400, 200))
+        val etaNode = createValidNode("5 mins", bounds = Rect(100, 210, 300, 250))
+        val priceNode = createValidNode("Estimated Fare 3.50 JOD", bounds = Rect(100, 260, 300, 300))
+
+        val parentMap = mapOf(
+            card to fullRoot,
+            acceptNode to card,
+            etaNode to card,
+            priceNode to card
+        )
+
+        val childrenMap = mapOf(
+            fullRoot to listOf(card),
+            card to listOf(acceptNode, priceNode, etaNode)
+        )
+
+        val outcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1500L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it] ?: emptyList() },
+            getParent = { parentMap[it] }
+        )
+
+        assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals(orderKey, service.pendingJeenyAction?.orderKey)
     }
 }

@@ -18,6 +18,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
 import com.example.bubble.BubbleHealth
 import com.example.R
 import com.example.service.CurrencyHelper
@@ -859,8 +864,125 @@ private fun removeBubble() {
         floatingDialogView = rootLayout
     }
 
+    private var blockedPopupView: View? = null
+    private val blockedPopupHandler = Handler(Looper.getMainLooper())
+    private var blockedPopupDismissRunnable: Runnable? = null
+
+    /**
+     * Displays a concise, non-blocking floating card informing the driver that an order was
+     * matched to a blocked location and left untouched.
+     */
+    fun showBlockedLocationPopup(configuredBlockedText: String, matchedOrderText: String) {
+        if (!Settings.canDrawOverlays(context)) {
+            Toast.makeText(
+                context,
+                "Blocked Location Detected\n$configuredBlockedText\nThis order was left untouched.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        Handler(Looper.getMainLooper()).post {
+            removeBlockedPopup()
+
+            val dp = { value: Float ->
+                TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
+            }
+
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+                val bg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12f).toFloat()
+                    setColor(Color.parseColor("#1E293B"))
+                    setStroke(dp(1.5f), Color.parseColor("#EF4444"))
+                }
+                background = bg
+            }
+
+            val title = TextView(context).apply {
+                text = "Blocked Location Detected"
+                setTextColor(Color.parseColor("#EF4444"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }
+            card.addView(title)
+
+            val blockedText = TextView(context).apply {
+                text = configuredBlockedText
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setPadding(0, dp(4f), 0, 0)
+            }
+            card.addView(blockedText)
+
+            if (matchedOrderText.isNotBlank() && matchedOrderText != configuredBlockedText) {
+                val matchedText = TextView(context).apply {
+                    text = "Matched: $matchedOrderText"
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setPadding(0, dp(2f), 0, 0)
+                }
+                card.addView(matchedText)
+            }
+
+            val note = TextView(context).apply {
+                text = "This order was left untouched."
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, dp(4f), 0, 0)
+            }
+            card.addView(note)
+
+            card.setOnClickListener {
+                removeBlockedPopup()
+            }
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WindowManager.LayoutParams.TYPE_PHONE
+                },
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = dp(40f)
+            }
+
+            try {
+                windowManager.addView(card, params)
+                blockedPopupView = card
+
+                val runnable = Runnable { removeBlockedPopup() }
+                blockedPopupDismissRunnable = runnable
+                blockedPopupHandler.postDelayed(runnable, 6000L)
+            } catch (e: Exception) {
+                Log.w("OverlayController", "Failed to add blocked popup view", e)
+            }
+        }
+    }
+
+    fun removeBlockedPopup() {
+        blockedPopupDismissRunnable?.let { blockedPopupHandler.removeCallbacks(it) }
+        blockedPopupDismissRunnable = null
+        blockedPopupView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {}
+            blockedPopupView = null
+        }
+    }
+
     /** Detaches all product-shell overlay windows. */
     fun removeWindows() {
+        removeBlockedPopup()
         floatingDialogView?.let {
             try {
                 windowManager.removeView(it)

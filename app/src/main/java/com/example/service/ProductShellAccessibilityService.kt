@@ -35,7 +35,15 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in RELEVANT_PREF_KEYS) {
+            val previousSound = currentSettings.soundOnAccept
             currentSettings = buildSettingsSnapshot()
+            if (key == "sound_on_accept") {
+                if (!previousSound && currentSettings.soundOnAccept) {
+                    SoundHelper.preload(applicationContext)
+                } else if (previousSound && !currentSettings.soundOnAccept) {
+                    SoundHelper.stopAcceptSound()
+                }
+            }
         }
     }
 
@@ -45,11 +53,15 @@ class ProductShellAccessibilityService : AccessibilityService() {
         automationPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         currentSettings = buildSettingsSnapshot()
         automationPrefs.registerOnSharedPreferenceChangeListener(prefChangeListener)
+        if (currentSettings.soundOnAccept) {
+            SoundHelper.preload(applicationContext)
+        }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         pendingJeenyAction = null
+        activeBlockedOrderKey = null
         isServiceRunning = true
     }
 
@@ -72,54 +84,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 val nowMs = SystemClock.elapsedRealtime()
 
                 if (pendingJeenyAction != null) {
-                    val confirmed = acquireAndCheckConfirmation(event, nowMs)
-                    if (confirmed) {
+                    val outcome = handleJeenyPendingAccept(event, settings, nowMs)
+                    if (outcome != null && outcome != PendingAcceptOutcome.EXPIRED_CLEARED) {
                         return
                     }
                 }
 
-                val result = acquireAndScanJeeny(event, settings) ?: return
-
-                if (pendingJeenyAction != null) {
-                    pendingJeenyAction = null
-                }
-
-                if (result.blocked) {
+                val result = acquireAndScanJeeny(event, settings)
+                if (result == null) {
+                    activeBlockedOrderKey = null
                     return
                 }
 
-                if (!OrderMatcher.canEvaluate(result.order, settings)) {
-                    return
-                }
-
-                if (OrderMatcher.matches(result.order, settings)) {
-                    executeJeenyAction(
-                        target = result.acceptNode,
-                        actionType = JeenyActionType.ACCEPT,
-                        order = result.order,
-                        orderContainer = result.orderContainer,
-                        nowMs = nowMs
-                    )
-                    return
-                }
-
-                if (!settings.rejectNonMatching) {
-                    return
-                }
-
-                if (!result.order.rejectAvailable) {
-                    return
-                }
-
-                val rejectNode = result.rejectNode ?: return
-
-                executeJeenyAction(
-                    target = rejectNode,
-                    actionType = JeenyActionType.REJECT,
-                    order = result.order,
-                    orderContainer = result.orderContainer,
-                    nowMs = nowMs
-                )
+                processJeenyScanResult(result, settings, nowMs)
             }
 
             PETRA_PACKAGE -> {
@@ -191,10 +168,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun scanJeeny(
+    internal fun scanJeeny(
         root: AccessibilityNodeInfo,
         settings: SettingsSnapshot,
-        maxNodes: Int
+        maxNodes: Int,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
     ): JeenyScanResult? {
         if (root.packageName?.toString() != JEENY_PACKAGE) {
             return null
@@ -361,12 +340,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val childCount = node.childCount
-            for (i in 0 until childCount) {
-                val child = node.getChild(i)
-                if (child != null) {
-                    pending.add(child)
-                }
+            val children = if (getChildren != null) {
+                getChildren(node)
+            } else {
+                (0 until node.childCount).mapNotNull { node.getChild(it) }
+            }
+            for (child in children) {
+                pending.add(child)
             }
         }
 
@@ -391,35 +371,21 @@ class ProductShellAccessibilityService : AccessibilityService() {
             priceNode = priceNode,
             priceRequired = priceRequired,
             pickupAnchor = pickupAnchorCandidate,
-            destinationAnchor = destinationAnchorCandidate
+            destinationAnchor = destinationAnchorCandidate,
+            getParent = getParent
         ) ?: return null
 
-        val validatedRejectNode = validateRejectCandidate(rejectCandidate, orderContainer)
+        val validatedRejectNode = validateRejectCandidate(rejectCandidate, orderContainer, getParent = getParent)
         val rejectAvailable = validatedRejectNode != null
 
-        var isBlocked = false
+        var blockedMatch: BlockedLocationMatch? = null
         if (hasBlockedLocations && candidateTextNodes != null) {
-            val pickupScope = findLocationScope(
-                anchor = pickupAnchorCandidate,
-                orderContainer = orderContainer,
-                candidateTextNodes = candidateTextNodes
-            )
-            val destinationScope = findLocationScope(
-                anchor = destinationAnchorCandidate,
-                orderContainer = orderContainer,
-                candidateTextNodes = candidateTextNodes
-            )
-
             val relevantTextNodes = filterLocationCandidates(
                 candidateTextNodes = candidateTextNodes,
                 orderContainer = orderContainer,
-                pickupScope = pickupScope,
-                destinationScope = destinationScope
+                getParent = getParent
             )
-
-            val containerTextList = relevantTextNodes
-                .flatMap { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()) }
-            isBlocked = isLocationBlocked(containerTextList, settings.blockedLocations)
+            blockedMatch = findBlockedLocationMatch(relevantTextNodes, settings.blockedLocations)
         }
 
         val orderSnapshot = OrderSnapshot(
@@ -435,7 +401,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         return JeenyScanResult(
             order = orderSnapshot,
-            blocked = isBlocked,
+            blockedMatch = blockedMatch,
             acceptNode = acceptNode,
             rejectNode = validatedRejectNode,
             orderContainer = orderContainer
@@ -502,10 +468,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         pendingJeenyAction = null
+        activeBlockedOrderKey = null
     }
 
     override fun onDestroy() {
         pendingJeenyAction = null
+        activeBlockedOrderKey = null
+        SoundHelper.release()
         if (::automationPrefs.isInitialized) {
             automationPrefs.unregisterOnSharedPreferenceChangeListener(prefChangeListener)
         }
@@ -529,6 +498,69 @@ class ProductShellAccessibilityService : AccessibilityService() {
         isOverlayActive = false
     }
 
+    internal var activeBlockedOrderKey: String? = null
+    internal var blockedNotificationListener: ((match: BlockedLocationMatch, orderKey: String) -> Unit)? = null
+
+    internal fun showBlockedLocationNotification(match: BlockedLocationMatch, orderKey: String) {
+        blockedNotificationListener?.invoke(match, orderKey)
+        if (::overlayController.isInitialized) {
+            overlayController.showBlockedLocationPopup(match.configuredBlockedText, match.matchedOrderText)
+        }
+    }
+
+    internal fun processJeenyScanResult(
+        result: JeenyScanResult,
+        settings: SettingsSnapshot,
+        nowMs: Long
+    ) {
+        if (result.blockedMatch != null) {
+            val bounds = Rect()
+            result.acceptNode?.getBoundsInScreen(bounds)
+            val orderKey = buildJeenyActionKey(JeenyActionType.ACCEPT, result.order, bounds)
+            val blockedKey = "$orderKey|${result.blockedMatch.configuredBlockedText}"
+            if (activeBlockedOrderKey != blockedKey) {
+                activeBlockedOrderKey = blockedKey
+                showBlockedLocationNotification(result.blockedMatch, blockedKey)
+            }
+            return
+        }
+
+        activeBlockedOrderKey = null
+
+        if (!OrderMatcher.canEvaluate(result.order, settings)) {
+            return
+        }
+
+        if (OrderMatcher.matches(result.order, settings)) {
+            executeJeenyAction(
+                target = result.acceptNode,
+                actionType = JeenyActionType.ACCEPT,
+                order = result.order,
+                orderContainer = result.orderContainer,
+                nowMs = nowMs
+            )
+            return
+        }
+
+        if (!settings.rejectNonMatching) {
+            return
+        }
+
+        if (!result.order.rejectAvailable) {
+            return
+        }
+
+        val rejectNode = result.rejectNode ?: return
+
+        executeJeenyAction(
+            target = rejectNode,
+            actionType = JeenyActionType.REJECT,
+            order = result.order,
+            orderContainer = result.orderContainer,
+            nowMs = nowMs
+        )
+    }
+
     internal var pendingJeenyAction: PendingJeenyAction? = null
     internal var lastConfirmedAcceptOrderKey: String? = null
     internal var acceptConfirmationCount: Int = 0
@@ -547,6 +579,97 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     internal fun onJeenyAcceptConfirmed(orderKey: String, confirmedAtMs: Long) {
         // Step 12B hook: no sound, no map, no DB.
+    }
+
+    internal enum class PendingAcceptOutcome {
+        SAME_OFFER_RETAINED,
+        NEW_OFFER_PROCESSED,
+        CONFIRMED,
+        AWAITING_CONFIRMATION,
+        NO_USABLE_ROOT_RETAINED,
+        EXPIRED_CLEARED
+    }
+
+    internal fun acquireFullJeenyRoot(
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        }
+    ): AccessibilityNodeInfo? {
+        val activeRoot = getRoot()
+        if (activeRoot != null && activeRoot.packageName?.toString() == JEENY_PACKAGE) {
+            return activeRoot
+        }
+
+        val windowsList = getWindows()
+        if (!windowsList.isNullOrEmpty()) {
+            var inspected = 0
+            for (window in windowsList) {
+                if (!window.isActive && !window.isFocused) continue
+                if (inspected >= MAX_JEENY_FALLBACK_WINDOWS) break
+                inspected++
+
+                val windowRoot = window.root ?: continue
+                if (windowRoot.packageName?.toString() == JEENY_PACKAGE && windowRoot != activeRoot) {
+                    return windowRoot
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun handleJeenyPendingAccept(
+        event: AccessibilityEvent?,
+        settings: SettingsSnapshot,
+        nowMs: Long,
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+    ): PendingAcceptOutcome? {
+        val pending = pendingJeenyAction ?: return null
+        if (pending.actionType != JeenyActionType.ACCEPT) {
+            pendingJeenyAction = null
+            return PendingAcceptOutcome.EXPIRED_CLEARED
+        }
+        val elapsed = nowMs - pending.dispatchedAtMs
+        if (elapsed > POST_ACCEPT_CONFIRMATION_WINDOW_MS || elapsed < 0) {
+            pendingJeenyAction = null
+            return PendingAcceptOutcome.EXPIRED_CLEARED
+        }
+
+        val fullRoot = acquireFullJeenyRoot(getRoot, getWindows)
+        if (fullRoot == null) {
+            return PendingAcceptOutcome.NO_USABLE_ROOT_RETAINED
+        }
+
+        val confirmScan = scanPostAcceptConfirmation(fullRoot, MAX_POST_ACCEPT_CONFIRMATION_NODES, getChildren = getChildren)
+        if (confirmScan.offerPresent) {
+            val orderScan = scanJeeny(fullRoot, settings, MAX_JEENY_VISITED_NODES, getChildren = getChildren, getParent = getParent)
+            if (orderScan != null && orderScan.acceptNode != null) {
+                val bounds = Rect()
+                orderScan.acceptNode.getBoundsInScreen(bounds)
+                val currentOrderKey = buildJeenyActionKey(JeenyActionType.ACCEPT, orderScan.order, bounds)
+                if (currentOrderKey == pending.orderKey) {
+                    return PendingAcceptOutcome.SAME_OFFER_RETAINED
+                } else {
+                    pendingJeenyAction = null
+                    processJeenyScanResult(orderScan, settings, nowMs)
+                    return PendingAcceptOutcome.NEW_OFFER_PROCESSED
+                }
+            } else {
+                return PendingAcceptOutcome.SAME_OFFER_RETAINED
+            }
+        } else {
+            if (confirmScan.directionsPresent) {
+                confirmAccept(pending, nowMs)
+                return PendingAcceptOutcome.CONFIRMED
+            } else {
+                return PendingAcceptOutcome.AWAITING_CONFIRMATION
+            }
+        }
     }
 
     internal fun processJeenyConfirmation(
@@ -592,46 +715,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // 1. Try event.source
-        val source = event?.source
-        if (source != null && source.packageName?.toString() == JEENY_PACKAGE) {
-            val scan = scanPostAcceptConfirmation(source, MAX_POST_ACCEPT_CONFIRMATION_NODES)
-            if (processJeenyConfirmation(scan, nowMs)) {
-                return true
-            }
-            if (scan.offerPresent) {
-                return false
-            }
+        val fullRoot = acquireFullJeenyRoot(getRoot, getWindows) ?: return false
+        val scan = scanPostAcceptConfirmation(fullRoot, MAX_POST_ACCEPT_CONFIRMATION_NODES)
+        if (scan.offerPresent) {
+            return false
         }
-
-        // 2. Try rootInActiveWindow
-        val activeRoot = getRoot()
-        if (activeRoot != null && activeRoot.packageName?.toString() == JEENY_PACKAGE && activeRoot != source) {
-            val scan = scanPostAcceptConfirmation(activeRoot, MAX_POST_ACCEPT_CONFIRMATION_NODES)
-            if (processJeenyConfirmation(scan, nowMs)) {
-                return true
-            }
-            if (scan.offerPresent) {
-                return false
-            }
+        if (scan.directionsPresent) {
+            return confirmAccept(pending, nowMs)
         }
-
-        // 3. Fallback windows
-        val windowsList = getWindows()
-        if (!windowsList.isNullOrEmpty()) {
-            for (window in windowsList) {
-                if (!window.isActive && !window.isFocused) continue
-                val windowRoot = window.root ?: continue
-                if (windowRoot.packageName?.toString() == JEENY_PACKAGE && windowRoot != activeRoot && windowRoot != source) {
-                    val scan = scanPostAcceptConfirmation(windowRoot, MAX_POST_ACCEPT_CONFIRMATION_NODES)
-                    if (processJeenyConfirmation(scan, nowMs)) {
-                        return true
-                    }
-                    break
-                }
-            }
-        }
-
         return false
     }
 
@@ -769,13 +860,20 @@ class ProductShellAccessibilityService : AccessibilityService() {
         FAILED
     }
 
-    private data class JeenyScanResult(
+    data class BlockedLocationMatch(
+        val configuredBlockedText: String,
+        val matchedOrderText: String
+    )
+
+    internal data class JeenyScanResult(
         val order: OrderSnapshot,
-        val blocked: Boolean,
+        val blockedMatch: BlockedLocationMatch?,
         val acceptNode: AccessibilityNodeInfo?,
         val rejectNode: AccessibilityNodeInfo?,
         val orderContainer: AccessibilityNodeInfo
-    )
+    ) {
+        val blocked: Boolean get() = blockedMatch != null
+    }
 
     companion object {
         private const val PREFS_NAME = "taxi_clicker_prefs"
@@ -985,8 +1083,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         internal fun filterLocationCandidates(
             candidateTextNodes: List<AccessibilityNodeInfo>,
             orderContainer: AccessibilityNodeInfo,
-            pickupScope: AccessibilityNodeInfo?,
-            destinationScope: AccessibilityNodeInfo?,
+            pickupScope: AccessibilityNodeInfo? = null,
+            destinationScope: AccessibilityNodeInfo? = null,
             getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
         ): List<AccessibilityNodeInfo> {
             val hasLocalScope = pickupScope != null || destinationScope != null
@@ -997,9 +1095,42 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 }
             } else {
                 candidateTextNodes.filter { node ->
-                    isDescendantOf(node, orderContainer, getParent)
+                    node == orderContainer || isDescendantOf(node, orderContainer, getParent)
                 }
             }
+        }
+
+        internal fun findBlockedLocationMatch(
+            nodes: List<AccessibilityNodeInfo>,
+            blockedLocations: Set<String>
+        ): BlockedLocationMatch? {
+            val validBlocked = blockedLocations.mapNotNull { raw ->
+                val norm = normalizeLocationText(raw)
+                if (norm.isNotEmpty()) raw to norm else null
+            }
+            if (validBlocked.isEmpty()) return null
+
+            for (node in nodes) {
+                if (node.packageName?.toString() != JEENY_PACKAGE || !node.isVisibleToUser || !node.isEnabled) {
+                    continue
+                }
+                val texts = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+                for (rawText in texts) {
+                    if (rawText.isBlank()) continue
+                    val normText = normalizeLocationText(rawText)
+                    if (normText.isNotEmpty()) {
+                        for ((rawBlocked, normBlocked) in validBlocked) {
+                            if (normText.contains(normBlocked)) {
+                                return BlockedLocationMatch(
+                                    configuredBlockedText = rawBlocked,
+                                    matchedOrderText = rawText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return null
         }
 
         internal fun isLocationBlocked(
