@@ -124,17 +124,17 @@ class OrderMatcherTest {
     }
 
     @Test
-    fun `10 active blocked location with missing pickup returns false`() {
+    fun `10 active blocked location does not fail canEvaluate when pickup is null`() {
         val settings = buildSettings(blockedLocations = setOf("Airport"))
         val order = buildOrder(pickupText = null, destinationText = "Abdoun")
-        assertFalse(OrderMatcher.canEvaluate(order, settings))
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
     }
 
     @Test
-    fun `11 active blocked location with missing destination returns false`() {
+    fun `11 active blocked location does not fail canEvaluate when destination is null`() {
         val settings = buildSettings(blockedLocations = setOf("Airport"))
         val order = buildOrder(pickupText = "7th Circle", destinationText = null)
-        assertFalse(OrderMatcher.canEvaluate(order, settings))
+        assertTrue(OrderMatcher.canEvaluate(order, settings))
     }
 
     @Test

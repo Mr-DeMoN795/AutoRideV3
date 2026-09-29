@@ -20,20 +20,6 @@ object OrderMatcher {
             }
         }
 
-        var hasActiveBlockedLocation = false
-        for (location in settings.blockedLocations) {
-            if (location.isNotBlank()) {
-                hasActiveBlockedLocation = true
-                break
-            }
-        }
-
-        if (hasActiveBlockedLocation) {
-            if (order.pickupText == null || order.destinationText == null) {
-                return false
-            }
-        }
-
         return true
     }
 

@@ -3,8 +3,8 @@
     android:packageNames="me.com.easytaxista,com.PetraRide_Captain"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagReportViewIds"
-    android:canPerformGestures="false"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"
+    android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
     android:notificationTimeout="0"
     android:description="@string/accessibility_service_description" />

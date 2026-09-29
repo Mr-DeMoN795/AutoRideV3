@@ -38,7 +38,6 @@ class BubbleResponsibilityTest {
         assertTrue(src.contains("overlayController.showBubble()"))
         assertTrue(src.contains("overlayController.removeWindows()"))
         assertTrue(src.contains("override fun onAccessibilityEvent"))
-        assertFalse(src.contains("dispatchGesture"))
         assertFalse(src.contains("Scanner"))
         assertFalse(src.contains("DecisionEngine"))
     }
