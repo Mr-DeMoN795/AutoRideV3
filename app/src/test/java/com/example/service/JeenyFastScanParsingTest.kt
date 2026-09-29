@@ -1,10 +1,64 @@
 package com.example.service
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JeenyFastScanParsingTest {
+
+    // -------------------------------------------------------------------------
+    // Semantic Label Recognition Tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `isJeenyAcceptLabel matches expected labels and rejects non-matching`() {
+        // 1. "Accept Offer" -> true
+        assertTrue(ProductShellAccessibilityService.isJeenyAcceptLabel("Accept Offer"))
+        // 2. "accept offer" -> true
+        assertTrue(ProductShellAccessibilityService.isJeenyAcceptLabel("accept offer"))
+        // 3. "Accept" -> true
+        assertTrue(ProductShellAccessibilityService.isJeenyAcceptLabel("Accept"))
+        // 4. "قبول" -> true
+        assertTrue(ProductShellAccessibilityService.isJeenyAcceptLabel("قبول"))
+
+        // 5. "Offer accepted" -> false
+        assertFalse(ProductShellAccessibilityService.isJeenyAcceptLabel("Offer accepted"))
+        // 6. "Do not accept this" -> false
+        assertFalse(ProductShellAccessibilityService.isJeenyAcceptLabel("Do not accept this"))
+    }
+
+    @Test
+    fun `isJeenyPriceLabel matches fare labels and rejects non-fare labels`() {
+        // 7. "Estimated Fare : 3.50" recognized as fare label
+        assertTrue(ProductShellAccessibilityService.isJeenyPriceLabel("Estimated Fare : 3.50"))
+        // 8. case-insensitive Estimated Fare recognized
+        assertTrue(ProductShellAccessibilityService.isJeenyPriceLabel("estimated fare : 3.50"))
+        assertTrue(ProductShellAccessibilityService.isJeenyPriceLabel("ESTIMATED FARE : 3.50"))
+
+        // 9. "3.50 km" NOT recognized as fare label
+        assertFalse(ProductShellAccessibilityService.isJeenyPriceLabel("3.50 km"))
+        // 10. "6 mins away" NOT recognized as fare label
+        assertFalse(ProductShellAccessibilityService.isJeenyPriceLabel("6 mins away"))
+    }
+
+    @Test
+    fun `isJeenyEtaLabel matches ETA labels and rejects non-ETA labels`() {
+        // 11. "6 min" recognized
+        assertTrue(ProductShellAccessibilityService.isJeenyEtaLabel("6 min"))
+        // 12. "6 mins away" recognized
+        assertTrue(ProductShellAccessibilityService.isJeenyEtaLabel("6 mins away"))
+        // 13. "10 minutes" recognized
+        assertTrue(ProductShellAccessibilityService.isJeenyEtaLabel("10 minutes"))
+        // 14. "٦ دقائق" recognized
+        assertTrue(ProductShellAccessibilityService.isJeenyEtaLabel("٦ دقائق"))
+
+        // 15. "5 km" NOT recognized
+        assertFalse(ProductShellAccessibilityService.isJeenyEtaLabel("5 km"))
+        // 16. "Estimated Fare : 5" NOT recognized as ETA
+        assertFalse(ProductShellAccessibilityService.isJeenyEtaLabel("Estimated Fare : 5"))
+    }
 
     // -------------------------------------------------------------------------
     // Price Parsing Tests

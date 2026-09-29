@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.automation.OrderMatcher
 import com.example.automation.OrderSnapshot
 import com.example.automation.PriceComparison
 import com.example.automation.PriceCondition
@@ -18,6 +19,7 @@ import com.example.location.BlockedLocationPrefs
 import com.example.overlay.OverlayController
 import com.example.settings.RejectSettings
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.ArrayDeque
 
 /**
  * Accessibility service hosting the permissions screen, floating bubble, and minimal V3 Jeeny exact-ID scan.
@@ -65,7 +67,24 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 val root = rootInActiveWindow ?: return
                 val order = scanJeeny(root) ?: return
 
-                // Future OrderMatcher and action logic.
+                if (!OrderMatcher.canEvaluate(order, settings)) {
+                    return
+                }
+
+                if (OrderMatcher.isBlocked(order, settings)) {
+                    return
+                }
+
+                if (OrderMatcher.matches(order, settings)) {
+                    // Future Accept action.
+                    return
+                }
+
+                if (!settings.rejectNonMatching) {
+                    return
+                }
+
+                // Future Reject action.
             }
 
             PETRA_PACKAGE -> {
@@ -83,46 +102,66 @@ class ProductShellAccessibilityService : AccessibilityService() {
             return null
         }
 
-        val acceptNodes = root.findAccessibilityNodeInfosByViewId(JEENY_VIEW_ID_ACCEPT) ?: return null
-        var hasAccept = false
-        for (node in acceptNodes) {
+        val pending = ArrayDeque<AccessibilityNodeInfo>()
+        pending.add(root)
+        var visited = 0
+        var acceptFound = false
+        var priceMinorUnits: Int? = null
+        var etaMinutes: Int? = null
+
+        while (pending.isNotEmpty() && visited < MAX_JEENY_VISITED_NODES) {
+            val node = pending.removeFirst()
+            visited++
+
             if (isUsableJeenyNode(node)) {
-                if (node.isClickable) {
-                    hasAccept = true
-                    break
+                val text = node.text?.toString()?.trim()
+                if (!text.isNullOrEmpty()) {
+                    if (!acceptFound && isJeenyAcceptLabel(text)) {
+                        acceptFound = true
+                    }
+                    if (priceMinorUnits == null && isJeenyPriceLabel(text)) {
+                        priceMinorUnits = parsePriceMinorUnits(text)
+                    }
+                    if (etaMinutes == null && isJeenyEtaLabel(text)) {
+                        etaMinutes = parseEtaMinutes(text)
+                    }
                 }
-                hasAccept = true
+
+                val desc = node.contentDescription?.toString()?.trim()
+                if (!desc.isNullOrEmpty()) {
+                    if (!acceptFound && isJeenyAcceptLabel(desc)) {
+                        acceptFound = true
+                    }
+                    if (priceMinorUnits == null && isJeenyPriceLabel(desc)) {
+                        priceMinorUnits = parsePriceMinorUnits(desc)
+                    }
+                    if (etaMinutes == null && isJeenyEtaLabel(desc)) {
+                        etaMinutes = parseEtaMinutes(desc)
+                    }
+                }
+            }
+
+            if (acceptFound && priceMinorUnits != null && etaMinutes != null) {
+                break
+            }
+
+            val childCount = node.childCount
+            for (i in 0 until childCount) {
+                val child = node.getChild(i)
+                if (child != null) {
+                    pending.add(child)
+                }
             }
         }
-        if (!hasAccept) return null
 
-        val priceNodes = root.findAccessibilityNodeInfosByViewId(JEENY_VIEW_ID_PRICE) ?: return null
-        var priceText: String? = null
-        for (node in priceNodes) {
-            if (isUsableJeenyNode(node)) {
-                priceText = readNodeText(node)
-                if (priceText != null) break
-            }
+        if (!acceptFound || priceMinorUnits == null || etaMinutes == null) {
+            return null
         }
-        if (priceText == null) return null
-
-        val etaNodes = root.findAccessibilityNodeInfosByViewId(JEENY_VIEW_ID_ETA) ?: return null
-        var etaText: String? = null
-        for (node in etaNodes) {
-            if (isUsableJeenyNode(node)) {
-                etaText = readNodeText(node)
-                if (etaText != null) break
-            }
-        }
-        if (etaText == null) return null
-
-        val parsedPrice = parsePriceMinorUnits(priceText) ?: return null
-        val parsedEta = parseEtaMinutes(etaText) ?: return null
 
         return OrderSnapshot(
             provider = Provider.JEENY,
-            priceMinorUnits = parsedPrice,
-            etaMinutes = parsedEta,
+            priceMinorUnits = priceMinorUnits,
+            etaMinutes = etaMinutes,
             pickupText = null,
             destinationText = null,
             orderIdentity = null,
@@ -133,18 +172,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     private fun isUsableJeenyNode(node: AccessibilityNodeInfo): Boolean {
         return node.packageName?.toString() == JEENY_PACKAGE && node.isEnabled && node.isVisibleToUser
-    }
-
-    private fun readNodeText(node: AccessibilityNodeInfo): String? {
-        val text = node.text?.toString()?.trim()
-        if (!text.isNullOrEmpty()) {
-            return text
-        }
-        val desc = node.contentDescription?.toString()?.trim()
-        if (!desc.isNullOrEmpty()) {
-            return desc
-        }
-        return null
     }
 
     private fun buildSettingsSnapshot(): SettingsSnapshot {
@@ -233,9 +260,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val JEENY_PACKAGE = "me.com.easytaxista"
         const val PETRA_PACKAGE = "com.PetraRide_Captain"
 
-        const val JEENY_VIEW_ID_ACCEPT = "$JEENY_PACKAGE:id/ride_offer_accept"
-        const val JEENY_VIEW_ID_PRICE = "$JEENY_PACKAGE:id/estimated_fare"
-        const val JEENY_VIEW_ID_ETA = "$JEENY_PACKAGE:id/ride_offer_eta"
+        const val MAX_JEENY_VISITED_NODES = 256
 
         private val RELEVANT_PREF_KEYS = setOf(
             "price_condition",
@@ -253,6 +278,29 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         private val PRICE_REGEX = Regex("""(\d+)(?:\.(\d+))?""")
         private val ETA_REGEX = Regex("""\d+""")
+        private val MIN_WORD_REGEX = Regex("""\bmin\b""")
+
+        internal fun isJeenyAcceptLabel(raw: String): Boolean {
+            val normalized = raw.trim().lowercase()
+            return normalized == "accept offer" || normalized == "accept" || normalized == "قبول"
+        }
+
+        internal fun isJeenyPriceLabel(raw: String): Boolean {
+            val lower = raw.trim().lowercase()
+            return lower.contains("estimated fare")
+        }
+
+        internal fun isJeenyEtaLabel(raw: String): Boolean {
+            val lower = raw.trim().lowercase()
+            if (lower.contains("estimated fare") || lower.contains("km")) return false
+            val hasMinuteUnit = lower.contains("mins") ||
+                lower.contains("minutes") ||
+                lower.contains("minute") ||
+                MIN_WORD_REGEX.containsMatchIn(lower) ||
+                lower.contains("دقيقة") ||
+                lower.contains("دقائق")
+            return hasMinuteUnit && ETA_REGEX.containsMatchIn(CurrencyHelper.toEnglishDigits(raw))
+        }
 
         internal fun convertPriceToMinorUnits(priceFloat: Float): Int? {
             if (priceFloat.isNaN() || priceFloat.isInfinite() || priceFloat < 0f) {
