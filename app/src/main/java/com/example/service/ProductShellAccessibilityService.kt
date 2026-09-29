@@ -49,6 +49,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        pendingJeenyAction = null
         isServiceRunning = true
     }
 
@@ -68,7 +69,20 @@ class ProductShellAccessibilityService : AccessibilityService() {
             JEENY_PACKAGE -> {
                 if (settings.providerMode == ProviderMode.PETRA) return
 
+                val nowMs = SystemClock.elapsedRealtime()
+
+                if (pendingJeenyAction != null) {
+                    val confirmed = acquireAndCheckConfirmation(event, nowMs)
+                    if (confirmed) {
+                        return
+                    }
+                }
+
                 val result = acquireAndScanJeeny(event, settings) ?: return
+
+                if (pendingJeenyAction != null) {
+                    pendingJeenyAction = null
+                }
 
                 if (result.blocked) {
                     return
@@ -83,7 +97,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         target = result.acceptNode,
                         actionType = JeenyActionType.ACCEPT,
                         order = result.order,
-                        orderContainer = result.orderContainer
+                        orderContainer = result.orderContainer,
+                        nowMs = nowMs
                     )
                     return
                 }
@@ -102,7 +117,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     target = rejectNode,
                     actionType = JeenyActionType.REJECT,
                     order = result.order,
-                    orderContainer = result.orderContainer
+                    orderContainer = result.orderContainer,
+                    nowMs = nowMs
                 )
             }
 
@@ -484,9 +500,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
         )
     }
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        pendingJeenyAction = null
+    }
 
     override fun onDestroy() {
+        pendingJeenyAction = null
         if (::automationPrefs.isInitialized) {
             automationPrefs.unregisterOnSharedPreferenceChangeListener(prefChangeListener)
         }
@@ -510,8 +529,127 @@ class ProductShellAccessibilityService : AccessibilityService() {
         isOverlayActive = false
     }
 
+    internal var pendingJeenyAction: PendingJeenyAction? = null
+    internal var lastConfirmedAcceptOrderKey: String? = null
+    internal var acceptConfirmationCount: Int = 0
+
     private var lastJeenyActionKey: String? = null
     private var lastJeenyActionAtMs: Long = 0L
+
+    internal fun confirmAccept(pending: PendingJeenyAction, confirmedAtMs: Long): Boolean {
+        val orderKey = pending.orderKey
+        pendingJeenyAction = null
+        lastConfirmedAcceptOrderKey = orderKey
+        acceptConfirmationCount++
+        onJeenyAcceptConfirmed(orderKey, confirmedAtMs)
+        return true
+    }
+
+    internal fun onJeenyAcceptConfirmed(orderKey: String, confirmedAtMs: Long) {
+        // Step 12B hook: no sound, no map, no DB.
+    }
+
+    internal fun processJeenyConfirmation(
+        scanResult: PostAcceptScanResult,
+        nowMs: Long = SystemClock.elapsedRealtime()
+    ): Boolean {
+        val pending = pendingJeenyAction ?: return false
+        val decision = evaluateAcceptConfirmation(pending, scanResult, nowMs)
+        return when (decision) {
+            AcceptConfirmationDecision.CONFIRMED -> {
+                confirmAccept(pending, nowMs)
+                true
+            }
+            AcceptConfirmationDecision.EXPIRED -> {
+                pendingJeenyAction = null
+                false
+            }
+            AcceptConfirmationDecision.OFFER_STILL_PRESENT -> {
+                false
+            }
+            AcceptConfirmationDecision.NO_PENDING,
+            AcceptConfirmationDecision.NOT_ACCEPT,
+            AcceptConfirmationDecision.AWAITING_DIRECTIONS -> {
+                false
+            }
+        }
+    }
+
+    internal fun acquireAndCheckConfirmation(
+        event: AccessibilityEvent?,
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = { try { windows } catch (_: Exception) { null } }
+    ): Boolean {
+        val pending = pendingJeenyAction ?: return false
+        if (pending.actionType != JeenyActionType.ACCEPT) {
+            pendingJeenyAction = null
+            return false
+        }
+        val elapsed = nowMs - pending.dispatchedAtMs
+        if (elapsed > POST_ACCEPT_CONFIRMATION_WINDOW_MS || elapsed < 0) {
+            pendingJeenyAction = null
+            return false
+        }
+
+        // 1. Try event.source
+        val source = event?.source
+        if (source != null && source.packageName?.toString() == JEENY_PACKAGE) {
+            val scan = scanPostAcceptConfirmation(source, MAX_POST_ACCEPT_CONFIRMATION_NODES)
+            if (processJeenyConfirmation(scan, nowMs)) {
+                return true
+            }
+            if (scan.offerPresent) {
+                return false
+            }
+        }
+
+        // 2. Try rootInActiveWindow
+        val activeRoot = getRoot()
+        if (activeRoot != null && activeRoot.packageName?.toString() == JEENY_PACKAGE && activeRoot != source) {
+            val scan = scanPostAcceptConfirmation(activeRoot, MAX_POST_ACCEPT_CONFIRMATION_NODES)
+            if (processJeenyConfirmation(scan, nowMs)) {
+                return true
+            }
+            if (scan.offerPresent) {
+                return false
+            }
+        }
+
+        // 3. Fallback windows
+        val windowsList = getWindows()
+        if (!windowsList.isNullOrEmpty()) {
+            for (window in windowsList) {
+                if (!window.isActive && !window.isFocused) continue
+                val windowRoot = window.root ?: continue
+                if (windowRoot.packageName?.toString() == JEENY_PACKAGE && windowRoot != activeRoot && windowRoot != source) {
+                    val scan = scanPostAcceptConfirmation(windowRoot, MAX_POST_ACCEPT_CONFIRMATION_NODES)
+                    if (processJeenyConfirmation(scan, nowMs)) {
+                        return true
+                    }
+                    break
+                }
+            }
+        }
+
+        return false
+    }
+
+    private fun onActionDispatched(actionType: JeenyActionType, actionKey: String, nowMs: Long) {
+        if (actionType == JeenyActionType.ACCEPT) {
+            pendingJeenyAction = PendingJeenyAction(
+                actionType = actionType,
+                orderKey = actionKey,
+                dispatchedAtMs = nowMs
+            )
+        } else if (actionType == JeenyActionType.REJECT) {
+            pendingJeenyAction = PendingJeenyAction(
+                actionType = actionType,
+                orderKey = actionKey,
+                dispatchedAtMs = nowMs
+            )
+        }
+    }
 
     internal fun performGestureClick(
         target: AccessibilityNodeInfo,
@@ -574,6 +712,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (performNodeClick(validTarget)) {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
+            onActionDispatched(actionType, actionKey, nowMs)
             return ActionDispatchResult.DIRECT_NODE
         }
 
@@ -582,6 +721,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (ancestor != null && performNodeClick(ancestor)) {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
+            onActionDispatched(actionType, actionKey, nowMs)
             return ActionDispatchResult.CLICKABLE_ANCESTOR
         }
 
@@ -589,10 +729,32 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (dispatchGestureAction(validTarget, actionType)) {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
+            onActionDispatched(actionType, actionKey, nowMs)
             return ActionDispatchResult.GESTURE_DISPATCHED
         }
 
         return ActionDispatchResult.FAILED
+    }
+
+    internal data class PendingJeenyAction(
+        val actionType: JeenyActionType,
+        val orderKey: String,
+        val dispatchedAtMs: Long
+    )
+
+    internal data class PostAcceptScanResult(
+        val offerPresent: Boolean,
+        val directionsPresent: Boolean,
+        val visitedCount: Int = 0
+    )
+
+    internal enum class AcceptConfirmationDecision {
+        NO_PENDING,
+        NOT_ACCEPT,
+        EXPIRED,
+        OFFER_STILL_PRESENT,
+        CONFIRMED,
+        AWAITING_DIRECTIONS
     }
 
     internal enum class JeenyActionType {
@@ -628,6 +790,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val MAX_LOCATION_SCOPE_ANCESTOR_DEPTH = 4
         const val MAX_CLICKABLE_ANCESTOR_DEPTH = 6
         const val JEENY_DUPLICATE_ACTION_WINDOW_MS = 750L
+        const val POST_ACCEPT_CONFIRMATION_WINDOW_MS = 3000L
+        const val MAX_POST_ACCEPT_CONFIRMATION_NODES = 128
 
         private val RELEVANT_PREF_KEYS = setOf(
             "price_condition",
@@ -651,7 +815,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         internal fun isJeenyAcceptLabel(raw: String): Boolean {
             val normalized = raw.trim().lowercase()
-            return normalized == "accept offer" || normalized == "accept" || normalized == "قبول"
+            return normalized == "accept offer" || normalized == "accept" || normalized == "قبول" || normalized == "قبول العرض"
         }
 
         internal fun isJeenyRejectLabel(raw: String): Boolean {
@@ -1003,6 +1167,88 @@ class ProductShellAccessibilityService : AccessibilityService() {
         ): Boolean {
             if (lastKey == null) return false
             return currentKey == lastKey && (nowMs - lastAtMs) < windowMs
+        }
+
+        internal fun isJeenyDirectionsLabel(raw: String?): Boolean {
+            if (raw == null) return false
+            val normalized = raw.trim().lowercase()
+            return normalized == "directions" || normalized == "عرض الاتجاهات"
+        }
+
+        internal fun scanPostAcceptConfirmation(
+            root: AccessibilityNodeInfo,
+            maxNodes: Int = MAX_POST_ACCEPT_CONFIRMATION_NODES,
+            getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
+        ): PostAcceptScanResult {
+            if (root.packageName?.toString() != JEENY_PACKAGE) {
+                return PostAcceptScanResult(offerPresent = false, directionsPresent = false, visitedCount = 0)
+            }
+
+            val pending = ArrayDeque<AccessibilityNodeInfo>()
+            pending.add(root)
+            var visited = 0
+            var offerPresent = false
+            var directionsPresent = false
+
+            while (pending.isNotEmpty() && visited < maxNodes) {
+                val node = pending.removeFirst()
+                visited++
+
+                if (node.packageName?.toString() == JEENY_PACKAGE) {
+                    val text = node.text?.toString()
+                    val desc = node.contentDescription?.toString()
+
+                    if (!offerPresent) {
+                        if ((text != null && (isJeenyAcceptLabel(text) || isJeenyRejectLabel(text))) ||
+                            (desc != null && (isJeenyAcceptLabel(desc) || isJeenyRejectLabel(desc)))
+                        ) {
+                            offerPresent = true
+                        }
+                    }
+
+                    if (!directionsPresent) {
+                        if (node.isVisibleToUser && node.isEnabled &&
+                            (isJeenyDirectionsLabel(text) || isJeenyDirectionsLabel(desc))
+                        ) {
+                            directionsPresent = true
+                        }
+                    }
+                }
+
+                val customChildren = getChildren?.invoke(node)
+                if (customChildren != null) {
+                    pending.addAll(customChildren)
+                } else {
+                    val childCount = node.childCount
+                    for (i in 0 until childCount) {
+                        val child = node.getChild(i)
+                        if (child != null) {
+                            pending.add(child)
+                        }
+                    }
+                }
+            }
+
+            return PostAcceptScanResult(
+                offerPresent = offerPresent,
+                directionsPresent = directionsPresent,
+                visitedCount = visited
+            )
+        }
+
+        internal fun evaluateAcceptConfirmation(
+            pending: PendingJeenyAction?,
+            scanResult: PostAcceptScanResult,
+            nowMs: Long,
+            windowMs: Long = POST_ACCEPT_CONFIRMATION_WINDOW_MS
+        ): AcceptConfirmationDecision {
+            if (pending == null) return AcceptConfirmationDecision.NO_PENDING
+            if (pending.actionType != JeenyActionType.ACCEPT) return AcceptConfirmationDecision.NOT_ACCEPT
+            val elapsed = nowMs - pending.dispatchedAtMs
+            if (elapsed > windowMs || elapsed < 0) return AcceptConfirmationDecision.EXPIRED
+            if (scanResult.offerPresent) return AcceptConfirmationDecision.OFFER_STILL_PRESENT
+            if (scanResult.directionsPresent) return AcceptConfirmationDecision.CONFIRMED
+            return AcceptConfirmationDecision.AWAITING_DIRECTIONS
         }
 
         const val ACTION_START_OVERLAY = "com.example.action.START_OVERLAY"
