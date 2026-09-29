@@ -123,7 +123,7 @@ class JeenyAcceptConfirmationTest {
     fun `3 pending Accept + offer absent + Directions present yields confirmed`() {
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
         val scan = PostAcceptScanResult(
@@ -148,7 +148,7 @@ class JeenyAcceptConfirmationTest {
 
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
         val root = createValidNode("directions")
@@ -170,7 +170,7 @@ class JeenyAcceptConfirmationTest {
     fun `5 pending Accept + offer still present + Directions present is NOT confirmed`() {
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
         val scan = PostAcceptScanResult(
@@ -191,7 +191,7 @@ class JeenyAcceptConfirmationTest {
     fun `6 pending Accept + offer absent + no Directions is NOT confirmed`() {
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
         val scan = PostAcceptScanResult(
@@ -217,7 +217,7 @@ class JeenyAcceptConfirmationTest {
 
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
         val decision = ProductShellAccessibilityService.evaluateAcceptConfirmation(
@@ -264,7 +264,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "order_123",
+            orderFingerprint = "order_123",
             dispatchedAtMs = 1000L
         )
 
@@ -290,7 +290,7 @@ class JeenyAcceptConfirmationTest {
     fun `11 Directions at 2999 ms is eligible to confirm`() {
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
         val scan = PostAcceptScanResult(
@@ -311,7 +311,7 @@ class JeenyAcceptConfirmationTest {
     fun `12 Directions after 3000 ms does not confirm old pending action`() {
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
         val scan = PostAcceptScanResult(
@@ -417,7 +417,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
 
@@ -426,7 +426,7 @@ class JeenyAcceptConfirmationTest {
 
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key_2",
+            orderFingerprint = "test_key_2",
             dispatchedAtMs = 2000L
         )
         service.onDestroy()
@@ -438,7 +438,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.REJECT,
-            orderKey = "reject_key",
+            orderFingerprint = "reject_key",
             dispatchedAtMs = 1000L
         )
 
@@ -458,7 +458,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "old_accept_key",
+            orderFingerprint = "old_accept_key",
             dispatchedAtMs = 1000L
         )
 
@@ -482,7 +482,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "order_auto_open_false",
+            orderFingerprint = "order_auto_open_false",
             dispatchedAtMs = 1000L
         )
 
@@ -503,7 +503,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "order_click_separation",
+            orderFingerprint = "order_click_separation",
             dispatchedAtMs = 1000L
         )
 
@@ -627,7 +627,7 @@ class JeenyAcceptConfirmationTest {
     fun `35 pending Accept + Arabic offer still present + Arabic Directions present is NOT confirmed`() {
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "arabic_test_key",
+            orderFingerprint = "arabic_test_key",
             dispatchedAtMs = 1000L
         )
 
@@ -658,7 +658,7 @@ class JeenyAcceptConfirmationTest {
     fun `36 pending Accept + offer absent + visible and enabled Arabic Directions yields CONFIRMED`() {
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "arabic_test_key",
+            orderFingerprint = "arabic_test_key",
             dispatchedAtMs = 1000L
         )
 
@@ -731,10 +731,10 @@ class JeenyAcceptConfirmationTest {
     @Test
     fun `40 same offer event at 100 ms retains pending and prevents second Accept`() {
         val service = ProductShellAccessibilityService()
-        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        val orderFingerprint = "JEENY|350|5"
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = orderKey,
+            orderFingerprint = orderFingerprint,
             dispatchedAtMs = 1000L
         )
 
@@ -767,17 +767,17 @@ class JeenyAcceptConfirmationTest {
 
         assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
         assertNotNull(service.pendingJeenyAction)
-        assertEquals(orderKey, service.pendingJeenyAction?.orderKey)
+        assertEquals(orderFingerprint, service.pendingJeenyAction?.orderFingerprint)
         assertEquals(0, service.acceptConfirmationCount)
     }
 
     @Test
     fun `41 same offer event at 700 ms retains pending and prevents second Accept`() {
         val service = ProductShellAccessibilityService()
-        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        val orderFingerprint = "JEENY|350|5"
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = orderKey,
+            orderFingerprint = orderFingerprint,
             dispatchedAtMs = 1000L
         )
 
@@ -816,10 +816,10 @@ class JeenyAcceptConfirmationTest {
     @Test
     fun `42 same offer event at 751 ms retains pending and prevents second Accept even after duplicate guard expires`() {
         val service = ProductShellAccessibilityService()
-        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        val orderFingerprint = "JEENY|350|5"
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = orderKey,
+            orderFingerprint = orderFingerprint,
             dispatchedAtMs = 1000L
         )
 
@@ -852,7 +852,7 @@ class JeenyAcceptConfirmationTest {
 
         assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
         assertNotNull(service.pendingJeenyAction)
-        assertEquals(orderKey, service.pendingJeenyAction?.orderKey)
+        assertEquals(orderFingerprint, service.pendingJeenyAction?.orderFingerprint)
         assertEquals(0, service.acceptConfirmationCount)
     }
 
@@ -861,7 +861,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
 
@@ -889,7 +889,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "order_confirmed_123",
+            orderFingerprint = "order_confirmed_123",
             dispatchedAtMs = 1000L
         )
 
@@ -911,7 +911,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
 
@@ -932,7 +932,7 @@ class JeenyAcceptConfirmationTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = "test_key",
+            orderFingerprint = "test_key",
             dispatchedAtMs = 1000L
         )
 
@@ -958,10 +958,10 @@ class JeenyAcceptConfirmationTest {
     @Test
     fun `47 clearly different current order key clears old pending and processes new order`() {
         val service = ProductShellAccessibilityService()
-        val oldOrderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        val oldOrderFingerprint = "JEENY|350|5"
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = oldOrderKey,
+            orderFingerprint = oldOrderFingerprint,
             dispatchedAtMs = 1000L
         )
 
@@ -999,10 +999,10 @@ class JeenyAcceptConfirmationTest {
     @Test
     fun `48 same order key preserves old pending`() {
         val service = ProductShellAccessibilityService()
-        val orderKey = "ACCEPT|JEENY|350|5|100,100,400,200"
+        val orderFingerprint = "JEENY|350|5"
         service.pendingJeenyAction = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
-            orderKey = orderKey,
+            orderFingerprint = orderFingerprint,
             dispatchedAtMs = 1000L
         )
 
@@ -1035,6 +1035,6 @@ class JeenyAcceptConfirmationTest {
 
         assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, outcome)
         assertNotNull(service.pendingJeenyAction)
-        assertEquals(orderKey, service.pendingJeenyAction?.orderKey)
+        assertEquals(orderFingerprint, service.pendingJeenyAction?.orderFingerprint)
     }
 }

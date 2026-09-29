@@ -46,14 +46,8 @@ class SoundPreloadLifecycleTest {
 
     @Test
     fun `1 service start with sound ON triggers preload once`() {
-        val prefs = context.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("sound_on_accept", true).commit()
-
         val service = ProductShellAccessibilityService()
-        // Simulate service start when sound_on_accept is true
-        if (prefs.getBoolean("sound_on_accept", true)) {
-            SoundHelper.preload(context)
-        }
+        service.handleSoundOnServiceCreated(context, soundOnAccept = true)
 
         assertEquals(1, preloadCount)
         assertEquals(0, playCount)
@@ -61,12 +55,8 @@ class SoundPreloadLifecycleTest {
 
     @Test
     fun `2 service start with sound OFF does NOT trigger preload`() {
-        val prefs = context.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("sound_on_accept", false).commit()
-
-        if (prefs.getBoolean("sound_on_accept", true)) {
-            SoundHelper.preload(context)
-        }
+        val service = ProductShellAccessibilityService()
+        service.handleSoundOnServiceCreated(context, soundOnAccept = false)
 
         assertEquals(0, preloadCount)
         assertEquals(0, playCount)
@@ -74,12 +64,8 @@ class SoundPreloadLifecycleTest {
 
     @Test
     fun `3 sound setting OFF to ON requests preload`() {
-        var previousSound = false
-        var currentSound = true
-
-        if (!previousSound && currentSound) {
-            SoundHelper.preload(context)
-        }
+        val service = ProductShellAccessibilityService()
+        service.handleSoundPreferenceChanged(context, previousSound = false, currentSound = true)
 
         assertEquals(1, preloadCount)
         assertEquals(0, playCount)
@@ -87,12 +73,8 @@ class SoundPreloadLifecycleTest {
 
     @Test
     fun `4 sound setting ON to OFF requests stop`() {
-        var previousSound = true
-        var currentSound = false
-
-        if (previousSound && !currentSound) {
-            SoundHelper.stopAcceptSound()
-        }
+        val service = ProductShellAccessibilityService()
+        service.handleSoundPreferenceChanged(context, previousSound = true, currentSound = false)
 
         assertEquals(1, stopCount)
         assertEquals(0, playCount)
@@ -100,7 +82,8 @@ class SoundPreloadLifecycleTest {
 
     @Test
     fun `5 service destroy requests release`() {
-        SoundHelper.release()
+        val service = ProductShellAccessibilityService()
+        service.handleSoundOnServiceDestroyed()
         assertEquals(1, releaseCount)
     }
 
@@ -109,7 +92,7 @@ class SoundPreloadLifecycleTest {
         val service = ProductShellAccessibilityService()
         service.pendingJeenyAction = ProductShellAccessibilityService.PendingJeenyAction(
             actionType = ProductShellAccessibilityService.JeenyActionType.ACCEPT,
-            orderKey = "test_order",
+            orderFingerprint = "test_order",
             dispatchedAtMs = 1000L
         )
 
