@@ -169,7 +169,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         },
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
-        getSource: () -> AccessibilityNodeInfo? = { event?.source }
+        getSource: () -> AccessibilityNodeInfo? = { event?.source },
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
     ): PetraScanResult? {
         val result = acquireAndScanPetra(
             event = event,
@@ -181,8 +182,55 @@ class ProductShellAccessibilityService : AccessibilityService() {
             getSource = getSource
         ) ?: return null
 
-        // Step 14.1: NO ACCEPT OR REJECT CLICKS.
+        if (result.blocked) {
+            return result
+        }
+
+        if (!OrderMatcher.canEvaluate(result.order, settings)) {
+            return result
+        }
+
+        if (OrderMatcher.matches(result.order, settings)) {
+            attemptPetraAccept(result, performNodeClick, getParent)
+        } else if (settings.rejectNonMatching && result.rejectNode != null) {
+            attemptPetraReject(result, performNodeClick)
+        }
+
         return result
+    }
+
+    internal fun attemptPetraAccept(
+        result: PetraScanResult,
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+    ): Boolean {
+        val target = result.acceptNode ?: return false
+        if (result.order.provider != Provider.PETRA) return false
+        if (target.packageName?.toString() != PETRA_PACKAGE) return false
+        if (!target.isVisibleToUser) return false
+        if (!target.isEnabled) return false
+        if (!isPetraAcceptNode(target)) return false
+        val container = result.orderContainer
+        if (container.packageName?.toString() != PETRA_PACKAGE) return false
+        if (container.viewIdResourceName != ID_PETRA_ACCEPT_REJECT_LAYOUT) return false
+        if (!isDescendantOf(target, container, getParent)) return false
+
+        return performNodeClick(target)
+    }
+
+    internal fun attemptPetraReject(
+        result: PetraScanResult,
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+    ): Boolean {
+        val target = result.rejectNode ?: return false
+        if (result.order.provider != Provider.PETRA) return false
+        if (target.packageName?.toString() != PETRA_PACKAGE) return false
+        if (!target.isVisibleToUser) return false
+        if (!target.isEnabled) return false
+        if (!isPetraRejectNode(target)) return false
+        if (target != result.rejectNode) return false
+
+        return performNodeClick(target)
     }
 
     internal fun acquireAndScanPetra(
