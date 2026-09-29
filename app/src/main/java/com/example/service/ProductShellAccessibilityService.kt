@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
@@ -31,7 +33,15 @@ import java.util.ArrayDeque
 class ProductShellAccessibilityService : AccessibilityService() {
     private lateinit var overlayController: OverlayController
     private lateinit var automationPrefs: SharedPreferences
-    private lateinit var currentSettings: SettingsSnapshot
+    internal var currentSettings: SettingsSnapshot = SettingsSnapshot(
+        providerMode = ProviderMode.ALL_SUPPORTED,
+        priceCondition = PriceCondition(isEnabled = false, comparison = PriceComparison.GREATER_OR_EQUAL, thresholdMinorUnits = null),
+        timeCondition = TimeCondition(thresholdMinutes = null),
+        blockedLocations = emptySet(),
+        rejectNonMatching = false,
+        soundOnAccept = true,
+        autoOpenMap = false
+    )
 
     private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in RELEVANT_PREF_KEYS) {
@@ -72,6 +82,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         activeBlockedConfiguredText = null
         lastJeenyActionKey = null
         lastJeenyActionAtMs = 0L
+        cancelPostAcceptCallbacks()
     }
 
     override fun onCreate() {
@@ -641,16 +652,310 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     internal fun confirmAccept(pending: PendingJeenyAction, confirmedAtMs: Long): Boolean {
         val orderKey = pending.orderFingerprint
+        val dispatchedAtMs = pending.dispatchedAtMs
         pendingJeenyAction = null
         expiredJeenyAcceptFingerprint = null
         lastConfirmedAcceptOrderKey = orderKey
         acceptConfirmationCount++
-        onJeenyAcceptConfirmed(orderKey, confirmedAtMs)
+        onJeenyAcceptConfirmed(orderKey, confirmedAtMs, dispatchedAtMs)
         return true
     }
 
-    internal fun onJeenyAcceptConfirmed(orderKey: String, confirmedAtMs: Long) {
-        // Step 12B hook: no sound, no map, no DB.
+    internal var currentPostAcceptToken: Long = 0L
+    internal var isPostAcceptSoundExecuted: Boolean = false
+    internal var isPostAcceptDirectionsExecuted: Boolean = false
+    internal var soundPlayCount: Int = 0
+    internal var directionsClickCount: Int = 0
+    internal var lastScheduledSoundDelayMs: Long? = null
+    internal var lastScheduledDirectionsDelayMs: Long? = null
+    internal var lastDirectionsClickResult: DirectionsClickResult? = null
+
+    internal var postAcceptScheduler: ((delayMs: Long, action: Runnable) -> Unit)? = null
+    internal var postAcceptHandler: Handler? = null
+
+    internal fun cancelPostAcceptCallbacks() {
+        currentPostAcceptToken++
+        isPostAcceptSoundExecuted = false
+        isPostAcceptDirectionsExecuted = false
+        lastScheduledSoundDelayMs = null
+        lastScheduledDirectionsDelayMs = null
+        postAcceptHandler?.removeCallbacksAndMessages(null)
+    }
+
+    internal fun onJeenyAcceptConfirmed(
+        orderKey: String,
+        confirmedAtMs: Long,
+        dispatchedAtMs: Long = confirmedAtMs
+    ) {
+        currentPostAcceptToken++
+        val token = currentPostAcceptToken
+        isPostAcceptSoundExecuted = false
+        isPostAcceptDirectionsExecuted = false
+
+        val elapsed = maxOf(0L, confirmedAtMs - dispatchedAtMs)
+        val soundRemainingMs = maxOf(0L, POST_ACCEPT_SOUND_DELAY_MS - elapsed)
+        val directionsRemainingMs = maxOf(0L, POST_ACCEPT_DIRECTIONS_DELAY_MS - elapsed)
+
+        lastScheduledSoundDelayMs = soundRemainingMs
+        lastScheduledDirectionsDelayMs = directionsRemainingMs
+
+        schedulePostAcceptSound(token, soundRemainingMs)
+        schedulePostAcceptDirections(token, directionsRemainingMs)
+    }
+
+    internal fun schedulePostAcceptSound(token: Long, delayMs: Long) {
+        val action = Runnable {
+            executePostAcceptSound(token)
+        }
+        val scheduler = postAcceptScheduler
+        if (scheduler != null) {
+            scheduler(delayMs, action)
+        } else {
+            ensurePostAcceptHandler()?.postDelayed(action, delayMs)
+        }
+    }
+
+    internal fun schedulePostAcceptDirections(token: Long, delayMs: Long) {
+        val action = Runnable {
+            executePostAcceptDirections(token)
+        }
+        val scheduler = postAcceptScheduler
+        if (scheduler != null) {
+            scheduler(delayMs, action)
+        } else {
+            ensurePostAcceptHandler()?.postDelayed(action, delayMs)
+        }
+    }
+
+    private fun ensurePostAcceptHandler(): Handler? {
+        if (postAcceptHandler == null) {
+            try {
+                val looper = Looper.getMainLooper()
+                if (looper != null) {
+                    postAcceptHandler = Handler(looper)
+                }
+            } catch (_: Exception) {}
+        }
+        return postAcceptHandler
+    }
+
+    internal fun executePostAcceptSound(token: Long) {
+        if (token != currentPostAcceptToken) return
+        if (isPostAcceptSoundExecuted) return
+        if (!currentSettings.soundOnAccept) return
+
+        isPostAcceptSoundExecuted = true
+        soundPlayCount++
+        try {
+            val ctx = runCatching { applicationContext }.getOrNull() ?: this
+            SoundHelper.playAcceptSound(ctx)
+        } catch (_: Exception) {}
+    }
+
+    internal fun executePostAcceptDirections(
+        token: Long,
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        dispatchGestureAction: (AccessibilityNodeInfo) -> Boolean = { node ->
+            val bounds = Rect()
+            if (isDirectionsTargetValidForGesture(node, bounds)) {
+                val gesture = createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L)
+                try {
+                    dispatchGesture(gesture, null, null)
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    ): DirectionsClickResult? {
+        if (token != currentPostAcceptToken) return null
+        if (isPostAcceptDirectionsExecuted) return null
+        if (!currentSettings.autoOpenMap) return null
+
+        isPostAcceptDirectionsExecuted = true
+        directionsClickCount++
+
+        val node = findFreshDirectionsNode(getRoot, getWindows, getChildren) ?: run {
+            lastDirectionsClickResult = DirectionsClickResult.FAILED
+            return DirectionsClickResult.FAILED
+        }
+        val result = executeDirectionsClick(
+            target = node,
+            performNodeClick = performNodeClick,
+            getParent = getParent,
+            dispatchGestureAction = dispatchGestureAction
+        )
+        lastDirectionsClickResult = result
+        return result
+    }
+
+    internal fun findFreshDirectionsNode(
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
+    ): AccessibilityNodeInfo? {
+        val roots = acquireAuthoritativeJeenyRoots(getRoot, getWindows)
+        if (roots.isEmpty()) return null
+
+        for (root in roots) {
+            val node = searchDirectionsInTree(root, MAX_POST_ACCEPT_CONFIRMATION_NODES, getChildren)
+            if (node != null) return node
+        }
+        return null
+    }
+
+    internal fun searchDirectionsInTree(
+        root: AccessibilityNodeInfo,
+        maxNodes: Int = MAX_POST_ACCEPT_CONFIRMATION_NODES,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
+    ): AccessibilityNodeInfo? {
+        if (root.packageName?.toString() != JEENY_PACKAGE) return null
+
+        val pending = ArrayDeque<AccessibilityNodeInfo>()
+        pending.add(root)
+        var visited = 0
+
+        while (pending.isNotEmpty() && visited < maxNodes) {
+            val node = pending.removeFirst()
+            visited++
+
+            if (node.packageName?.toString() == JEENY_PACKAGE &&
+                node.isEnabled &&
+                node.isVisibleToUser
+            ) {
+                val text = node.text?.toString()
+                val desc = node.contentDescription?.toString()
+                if (isJeenyDirectionsLabel(text) || isJeenyDirectionsLabel(desc)) {
+                    return node
+                }
+            }
+
+            val customChildren = getChildren?.invoke(node)
+            if (customChildren != null) {
+                pending.addAll(customChildren)
+            } else {
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i)
+                    if (child != null) pending.add(child)
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun findClickableDirectionsAncestor(
+        target: AccessibilityNodeInfo,
+        maxDepth: Int = 4,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+    ): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = getParent(target)
+        var depth = 0
+        val bounds = Rect()
+
+        while (current != null && depth < maxDepth) {
+            if (current.packageName?.toString() == JEENY_PACKAGE &&
+                current.isEnabled &&
+                current.isVisibleToUser &&
+                current.isClickable
+            ) {
+                current.getBoundsInScreen(bounds)
+                if (!bounds.isEmpty && bounds.width() > 0 && bounds.height() > 0) {
+                    return current
+                }
+            }
+            current = getParent(current)
+            depth++
+        }
+        return null
+    }
+
+    internal fun isDirectionsTargetValidForGesture(
+        target: AccessibilityNodeInfo?,
+        boundsOut: Rect? = null
+    ): Boolean {
+        if (target == null) return false
+        if (target.packageName?.toString() != JEENY_PACKAGE) return false
+        if (!target.isEnabled || !target.isVisibleToUser) return false
+
+        val bounds = boundsOut ?: Rect()
+        target.getBoundsInScreen(bounds)
+        if (bounds.isEmpty || bounds.width() <= 0 || bounds.height() <= 0) return false
+
+        val text = target.text?.toString()?.trim()
+        val desc = target.contentDescription?.toString()?.trim()
+        val isDirections = (!text.isNullOrEmpty() && isJeenyDirectionsLabel(text)) ||
+            (!desc.isNullOrEmpty() && isJeenyDirectionsLabel(desc))
+        if (!isDirections) return false
+
+        val centerX = bounds.centerX().toFloat()
+        val centerY = bounds.centerY().toFloat()
+        try {
+            val displayMetrics = resources?.displayMetrics
+            if (displayMetrics != null) {
+                val screenWidth = displayMetrics.widthPixels
+                val screenHeight = displayMetrics.heightPixels
+                if (screenWidth > 0 && screenHeight > 0) {
+                    if (!isCoordinateInsideScreen(centerX, centerY, screenWidth, screenHeight)) {
+                        return false
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        return true
+    }
+
+    internal fun executeDirectionsClick(
+        target: AccessibilityNodeInfo,
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        dispatchGestureAction: (AccessibilityNodeInfo) -> Boolean = { node ->
+            val bounds = Rect()
+            if (isDirectionsTargetValidForGesture(node, bounds)) {
+                val gesture = createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L)
+                try {
+                    dispatchGesture(gesture, null, null)
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    ): DirectionsClickResult {
+        // 1. Direct ACTION_CLICK
+        if (performNodeClick(target)) {
+            return DirectionsClickResult.DIRECT_CLICK
+        }
+
+        // 2. Clickable ancestor fallback (max depth = 4)
+        val ancestor = findClickableDirectionsAncestor(target, maxDepth = 4, getParent = getParent)
+        if (ancestor != null && performNodeClick(ancestor)) {
+            return DirectionsClickResult.CLICKABLE_ANCESTOR
+        }
+
+        // 3. Validated gesture
+        if (dispatchGestureAction(target)) {
+            return DirectionsClickResult.GESTURE_DISPATCHED
+        }
+
+        return DirectionsClickResult.FAILED
+    }
+
+    internal enum class DirectionsClickResult {
+        DIRECT_CLICK,
+        CLICKABLE_ANCESTOR,
+        GESTURE_DISPATCHED,
+        FAILED
     }
 
     internal enum class PendingAcceptOutcome {
@@ -1040,6 +1345,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val MAX_CLICKABLE_ANCESTOR_DEPTH = 6
         const val JEENY_DUPLICATE_ACTION_WINDOW_MS = 750L
         const val POST_ACCEPT_CONFIRMATION_WINDOW_MS = 3000L
+        const val POST_ACCEPT_SOUND_DELAY_MS = 2000L
+        const val POST_ACCEPT_DIRECTIONS_DELAY_MS = 3000L
         const val MAX_POST_ACCEPT_CONFIRMATION_NODES = 128
 
         private val RELEVANT_PREF_KEYS = setOf(
