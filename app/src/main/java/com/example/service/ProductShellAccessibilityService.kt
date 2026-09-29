@@ -670,6 +670,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal var lastScheduledDirectionsDelayMs: Long? = null
     internal var lastDirectionsClickResult: DirectionsClickResult? = null
 
+    internal var freshDirectionsRootProvider: (() -> AccessibilityNodeInfo?)? = null
+    internal var directionsNodeClickPerformer: ((AccessibilityNodeInfo) -> Boolean)? = null
+
     internal var postAcceptScheduler: ((delayMs: Long, action: Runnable) -> Unit)? = null
     internal var postAcceptHandler: Handler? = null
 
@@ -754,13 +757,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     internal fun executePostAcceptDirections(
         token: Long,
-        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getRoot: () -> AccessibilityNodeInfo? = { freshDirectionsRootProvider?.invoke() ?: rootInActiveWindow },
         getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
             try { windows } catch (_: Exception) { null }
         },
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
-        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { directionsNodeClickPerformer?.invoke(it) ?: it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
         dispatchGestureAction: (AccessibilityNodeInfo) -> Boolean = { node ->
             val bounds = Rect()
             if (isDirectionsTargetValidForGesture(node, bounds)) {
@@ -780,7 +783,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (!currentSettings.autoOpenMap) return null
 
         isPostAcceptDirectionsExecuted = true
-        directionsClickCount++
 
         val node = findFreshDirectionsNode(getRoot, getWindows, getChildren) ?: run {
             lastDirectionsClickResult = DirectionsClickResult.FAILED
@@ -793,11 +795,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
             dispatchGestureAction = dispatchGestureAction
         )
         lastDirectionsClickResult = result
+        if (result != DirectionsClickResult.FAILED) {
+            directionsClickCount++
+        }
         return result
     }
 
     internal fun findFreshDirectionsNode(
-        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getRoot: () -> AccessibilityNodeInfo? = { freshDirectionsRootProvider?.invoke() ?: rootInActiveWindow },
         getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
             try { windows } catch (_: Exception) { null }
         },
@@ -1177,8 +1182,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun onActionDispatched(actionType: JeenyActionType, order: OrderSnapshot, nowMs: Long) {
+    internal fun onActionDispatched(actionType: JeenyActionType, order: OrderSnapshot, nowMs: Long) {
         if (actionType == JeenyActionType.ACCEPT) {
+            cancelPostAcceptCallbacks()
             val orderFingerprint = buildJeenyOrderFingerprint(order)
             pendingJeenyAction = PendingJeenyAction(
                 actionType = actionType,

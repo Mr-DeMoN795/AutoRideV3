@@ -104,6 +104,10 @@ class JeenyPostAcceptEffectsTest {
         var soundPlayed = 0
         SoundHelper.onPlayListener = { soundPlayed++ }
 
+        val directionsNode = createValidNode("Directions")
+        service.freshDirectionsRootProvider = { directionsNode }
+        service.directionsNodeClickPerformer = { true }
+
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
             orderFingerprint = "JEENY|350|5",
@@ -111,16 +115,13 @@ class JeenyPostAcceptEffectsTest {
         )
         service.confirmAccept(pending, confirmedAtMs = 1400L)
 
-        val directionsNode = createValidNode("Directions")
-        val directClicks = mutableListOf<AccessibilityNodeInfo>()
-
         for ((_, action) in scheduledActions) {
-            // execute post accept action with test seam for directions
             action.run()
         }
 
         assertEquals(0, service.soundPlayCount)
         assertEquals(1, service.directionsClickCount)
+        assertEquals(DirectionsClickResult.DIRECT_CLICK, service.lastDirectionsClickResult)
     }
 
     @Test
@@ -132,6 +133,10 @@ class JeenyPostAcceptEffectsTest {
         service.postAcceptScheduler = { delayMs, runnable ->
             scheduledActions.add(delayMs to runnable)
         }
+
+        val directionsNode = createValidNode("Directions")
+        service.freshDirectionsRootProvider = { directionsNode }
+        service.directionsNodeClickPerformer = { true }
 
         val pending = PendingJeenyAction(
             actionType = JeenyActionType.ACCEPT,
@@ -146,6 +151,7 @@ class JeenyPostAcceptEffectsTest {
 
         assertEquals(1, service.soundPlayCount)
         assertEquals(1, service.directionsClickCount)
+        assertEquals(DirectionsClickResult.DIRECT_CLICK, service.lastDirectionsClickResult)
     }
 
     @Test
@@ -310,6 +316,10 @@ class JeenyPostAcceptEffectsTest {
             dispatchedAtMs = 1000L
         )
         service.confirmAccept(pending, confirmedAtMs = 1400L)
+
+        val directionsNode = createValidNode("Directions")
+        service.freshDirectionsRootProvider = { directionsNode }
+        service.directionsNodeClickPerformer = { true }
 
         // Run actions once
         for ((_, action) in scheduledActions) {
@@ -504,5 +514,334 @@ class JeenyPostAcceptEffectsTest {
                 )
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // 18-26: Step 13.1 Regression Tests
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `18 Map ON with valid fresh Directions node and direct click succeeds increments click count`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = false, autoOpenMap = true)
+
+        val pending = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pending, confirmedAtMs = 1400L)
+
+        val directionsNode = createValidNode("Directions")
+        val result = service.executePostAcceptDirections(
+            token = service.currentPostAcceptToken,
+            getRoot = { directionsNode },
+            performNodeClick = { true }
+        )
+
+        assertEquals(DirectionsClickResult.DIRECT_CLICK, result)
+        assertEquals(1, service.directionsClickCount)
+        assertTrue(service.isPostAcceptDirectionsExecuted)
+    }
+
+    @Test
+    fun `19 Map ON with no Directions node returns FAILED without incrementing click count and marks attempt executed`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = false, autoOpenMap = true)
+
+        val pending = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pending, confirmedAtMs = 1400L)
+
+        val blankRoot = createValidNode("Empty Screen")
+        val result = service.executePostAcceptDirections(
+            token = service.currentPostAcceptToken,
+            getRoot = { blankRoot }
+        )
+
+        assertEquals(DirectionsClickResult.FAILED, result)
+        assertEquals(0, service.directionsClickCount)
+        assertTrue(service.isPostAcceptDirectionsExecuted)
+    }
+
+    @Test
+    fun `20 direct click fails and clickable ancestor succeeds increments click count to 1`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = false, autoOpenMap = true)
+
+        val pending = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pending, confirmedAtMs = 1400L)
+
+        val ancestorNode = createValidNode("Ancestor Card").apply { isClickable = true }
+        val targetNode = createValidNode("Directions")
+        val parentMap = mapOf(targetNode to ancestorNode)
+
+        val result = service.executePostAcceptDirections(
+            token = service.currentPostAcceptToken,
+            getRoot = { targetNode },
+            performNodeClick = { node -> node == ancestorNode },
+            getParent = { parentMap[it] }
+        )
+
+        assertEquals(DirectionsClickResult.CLICKABLE_ANCESTOR, result)
+        assertEquals(1, service.directionsClickCount)
+    }
+
+    @Test
+    fun `21 direct and ancestor fail and gesture succeeds increments click count to 1`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = false, autoOpenMap = true)
+
+        val pending = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pending, confirmedAtMs = 1400L)
+
+        val targetNode = createValidNode("Directions", bounds = Rect(100, 100, 400, 200))
+
+        val result = service.executePostAcceptDirections(
+            token = service.currentPostAcceptToken,
+            getRoot = { targetNode },
+            performNodeClick = { false },
+            dispatchGestureAction = { true }
+        )
+
+        assertEquals(DirectionsClickResult.GESTURE_DISPATCHED, result)
+        assertEquals(1, service.directionsClickCount)
+    }
+
+    @Test
+    fun `22 entire click chain fails returns FAILED with zero click count`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = false, autoOpenMap = true)
+
+        val pending = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pending, confirmedAtMs = 1400L)
+
+        val targetNode = createValidNode("Directions", bounds = Rect(100, 100, 400, 200))
+
+        val result = service.executePostAcceptDirections(
+            token = service.currentPostAcceptToken,
+            getRoot = { targetNode },
+            performNodeClick = { false },
+            dispatchGestureAction = { false }
+        )
+
+        assertEquals(DirectionsClickResult.FAILED, result)
+        assertEquals(0, service.directionsClickCount)
+        assertTrue(service.isPostAcceptDirectionsExecuted)
+    }
+
+    @Test
+    fun `23 Order A confirmed then successful Order B Accept dispatch invalidates old Order A callbacks`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = true, autoOpenMap = true)
+
+        val orderAScheduled = mutableListOf<Pair<Long, Runnable>>()
+        service.postAcceptScheduler = { delay, r -> orderAScheduled.add(delay to r) }
+
+        // Order A is confirmed
+        val pendingA = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pendingA, confirmedAtMs = 1400L)
+        val tokenA = service.currentPostAcceptToken
+
+        // Order B arrives and is successfully dispatched
+        val orderB = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 500,
+            etaMinutes = 8,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+        val cardB = createValidNode("Card B")
+        val acceptB = createValidNode("Accept Offer")
+        val parentMapB = mapOf(acceptB to cardB)
+
+        val dispatchResult = service.executeJeenyAction(
+            target = acceptB,
+            actionType = JeenyActionType.ACCEPT,
+            order = orderB,
+            orderContainer = cardB,
+            nowMs = 2000L,
+            performNodeClick = { true },
+            getParent = { parentMapB[it] }
+        )
+
+        assertEquals(ProductShellAccessibilityService.ActionDispatchResult.DIRECT_NODE, dispatchResult)
+        assertTrue(service.currentPostAcceptToken > tokenA)
+
+        // Manually execute old Order A callbacks
+        for ((_, action) in orderAScheduled) {
+            action.run()
+        }
+
+        // Old callbacks must not have executed!
+        assertEquals(0, service.soundPlayCount)
+        assertEquals(0, service.directionsClickCount)
+    }
+
+    @Test
+    fun `24 new successful Accept dispatch creates new PendingJeenyAction with new fingerprint and time after invalidating old callbacks`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = true, autoOpenMap = true)
+
+        val pendingA = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pendingA, confirmedAtMs = 1400L)
+        val tokenA = service.currentPostAcceptToken
+
+        val orderB = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 600,
+            etaMinutes = 10,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+        val cardB = createValidNode("Card B")
+        val acceptB = createValidNode("Accept Offer")
+        val parentMapB = mapOf(acceptB to cardB)
+
+        val dispatchResult = service.executeJeenyAction(
+            target = acceptB,
+            actionType = JeenyActionType.ACCEPT,
+            order = orderB,
+            orderContainer = cardB,
+            nowMs = 2500L,
+            performNodeClick = { true },
+            getParent = { parentMapB[it] }
+        )
+
+        assertEquals(ProductShellAccessibilityService.ActionDispatchResult.DIRECT_NODE, dispatchResult)
+        assertTrue(service.currentPostAcceptToken > tokenA)
+
+        assertNotNull(service.pendingJeenyAction)
+        assertEquals("JEENY|600|10", service.pendingJeenyAction?.orderFingerprint)
+        assertEquals(2500L, service.pendingJeenyAction?.dispatchedAtMs)
+        assertEquals(JeenyActionType.ACCEPT, service.pendingJeenyAction?.actionType)
+    }
+
+    @Test
+    fun `25 failed Accept dispatch does not invalidate an existing valid post-Accept lifecycle`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = true, autoOpenMap = true)
+
+        val orderAScheduled = mutableListOf<Pair<Long, Runnable>>()
+        service.postAcceptScheduler = { delay, r -> orderAScheduled.add(delay to r) }
+
+        val pendingA = PendingJeenyAction(
+            actionType = JeenyActionType.ACCEPT,
+            orderFingerprint = "JEENY|350|5",
+            dispatchedAtMs = 1000L
+        )
+        service.confirmAccept(pendingA, confirmedAtMs = 1400L)
+        val tokenA = service.currentPostAcceptToken
+
+        // Order B arrives, but Accept dispatch FAILS (e.g. node click and gesture fail)
+        val orderB = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 700,
+            etaMinutes = 12,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = false
+        )
+        val cardB = createValidNode("Card B")
+        val acceptB = createValidNode("Accept Offer")
+        val parentMapB = mapOf(acceptB to cardB)
+
+        val dispatchResult = service.executeJeenyAction(
+            target = acceptB,
+            actionType = JeenyActionType.ACCEPT,
+            order = orderB,
+            orderContainer = cardB,
+            nowMs = 2000L,
+            performNodeClick = { false }, // click fails
+            getParent = { parentMapB[it] },
+            dispatchGestureAction = { _, _ -> false } // gesture fails
+        )
+
+        assertEquals(ProductShellAccessibilityService.ActionDispatchResult.FAILED, dispatchResult)
+
+        // Token must remain unchanged
+        assertEquals(tokenA, service.currentPostAcceptToken)
+
+        // Order A callbacks can still run
+        val directionsNode = createValidNode("Directions")
+        service.freshDirectionsRootProvider = { directionsNode }
+        service.directionsNodeClickPerformer = { true }
+
+        for ((_, action) in orderAScheduled) {
+            action.run()
+        }
+
+        assertEquals(1, service.soundPlayCount)
+        assertEquals(1, service.directionsClickCount)
+    }
+
+    @Test
+    fun `26 Reject dispatch does not schedule sound or Directions and does not create Accept post-action behavior`() {
+        val service = ProductShellAccessibilityService()
+        service.currentSettings = createSettings(soundOnAccept = true, autoOpenMap = true)
+
+        val scheduled = mutableListOf<Pair<Long, Runnable>>()
+        service.postAcceptScheduler = { delay, r -> scheduled.add(delay to r) }
+
+        val order = OrderSnapshot(
+            provider = Provider.JEENY,
+            priceMinorUnits = 100,
+            etaMinutes = 25,
+            pickupText = null,
+            destinationText = null,
+            orderIdentity = null,
+            acceptAvailable = true,
+            rejectAvailable = true
+        )
+        val card = createValidNode("Card")
+        val rejectNode = createValidNode("Reject")
+        val parentMap = mapOf(rejectNode to card)
+
+        val result = service.executeJeenyAction(
+            target = rejectNode,
+            actionType = JeenyActionType.REJECT,
+            order = order,
+            orderContainer = card,
+            nowMs = 1000L,
+            performNodeClick = { true },
+            getParent = { parentMap[it] }
+        )
+
+        assertEquals(ProductShellAccessibilityService.ActionDispatchResult.DIRECT_NODE, result)
+        assertNull(service.pendingJeenyAction)
+        assertTrue(scheduled.isEmpty())
+        assertEquals(0, service.soundPlayCount)
+        assertEquals(0, service.directionsClickCount)
     }
 }
