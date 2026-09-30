@@ -7,12 +7,14 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -55,9 +57,10 @@ class Step16HardeningTest {
     }
 
     @Test
-    fun `1 one service creation performs at most one foreground promotion`() {
+    fun `1 one service creation performs exactly one foreground promotion`() {
         val controller = Robolectric.buildService(KeepAliveService::class.java)
         val service = controller.get()
+        val shadowService = shadowOf(service)
 
         val field = KeepAliveService::class.java.getDeclaredField("isPromotedToForeground")
         field.isAccessible = true
@@ -65,11 +68,25 @@ class Step16HardeningTest {
         assertFalse(field.get(service) as Boolean)
 
         controller.create()
-        assertTrue(field.get(service) as Boolean)
 
-        // onStartCommand must not re-promote
-        controller.startCommand(0, 1)
         assertTrue(field.get(service) as Boolean)
+        assertTrue(KeepAliveService.isKeepAliveRunning)
+
+        val firstNotification = shadowService.getLastForegroundNotification()
+        val firstNotificationId = shadowService.getLastForegroundNotificationId()
+        assertNotNull("onCreate must promote the service to foreground", firstNotification)
+        assertEquals(KeepAliveService.NOTIFICATION_ID, firstNotificationId)
+
+        // If onStartCommand tried to promote again, KeepAliveService would build a new
+        // Notification instance and ShadowService would expose that replacement here.
+        assertEquals(Service.START_STICKY, service.onStartCommand(null, 0, 1))
+        assertSame(firstNotification, shadowService.getLastForegroundNotification())
+        assertEquals(firstNotificationId, shadowService.getLastForegroundNotificationId())
+
+        assertEquals(Service.START_STICKY, service.onStartCommand(null, 0, 2))
+        assertSame(firstNotification, shadowService.getLastForegroundNotification())
+        assertEquals(firstNotificationId, shadowService.getLastForegroundNotificationId())
+
         controller.destroy()
     }
 
@@ -85,17 +102,43 @@ class Step16HardeningTest {
 
     @Test
     fun `3 failed promotion returns START_NOT_STICKY`() {
-        val service = KeepAliveService()
-        // Without successful promotion, onStartCommand must return START_NOT_STICKY
-        val startResult = service.onStartCommand(null, 0, 1)
-        assertEquals(Service.START_NOT_STICKY, startResult)
+        val controller = Robolectric.buildService(KeepAliveService::class.java)
+        val service = controller.get()
+        val shadowService = shadowOf(service)
+        shadowService.setThrowInStartForeground(SecurityException("Simulated foreground promotion failure"))
+
+        controller.create()
+
+        val field = KeepAliveService::class.java.getDeclaredField("isPromotedToForeground")
+        field.isAccessible = true
+
+        assertFalse(field.get(service) as Boolean)
+        assertFalse(KeepAliveService.isKeepAliveRunning)
+        assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, 1))
+
+        controller.destroy()
     }
 
     @Test
     fun `4 failed promotion invokes stopSelf cleanup`() {
-        val service = KeepAliveService()
-        service.onDestroy()
+        val controller = Robolectric.buildService(KeepAliveService::class.java)
+        val service = controller.get()
+        val shadowService = shadowOf(service)
+        shadowService.setThrowInStartForeground(SecurityException("Simulated foreground promotion failure"))
+
+        controller.create()
+
+        assertTrue(
+            "KeepAliveService must call stopSelf when foreground promotion fails",
+            shadowService.isStoppedBySelf()
+        )
         assertFalse(KeepAliveService.isKeepAliveRunning)
+
+        val field = KeepAliveService::class.java.getDeclaredField("isPromotedToForeground")
+        field.isAccessible = true
+        assertFalse(field.get(service) as Boolean)
+
+        controller.destroy()
     }
 
     @Test
