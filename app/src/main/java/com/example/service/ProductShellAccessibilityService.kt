@@ -344,6 +344,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
             fresh.order,
             freshAccept
         )
+        if (
+            freshGestureActionKey == lastPetraActionKey &&
+            (nowMs - lastPetraActionAtMs) in 0 until PETRA_DUPLICATE_WINDOW_MS
+        ) {
+            return false
+        }
 
         val gesture = createTapGesture(
             freshBounds.centerX().toFloat(),
@@ -447,6 +453,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
             fresh.order,
             freshReject
         )
+        if (
+            freshGestureActionKey == lastPetraActionKey &&
+            (nowMs - lastPetraActionAtMs) in 0 until PETRA_DUPLICATE_WINDOW_MS
+        ) {
+            return false
+        }
 
         val gesture = createTapGesture(
             freshBounds.centerX().toFloat(),

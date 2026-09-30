@@ -1969,4 +1969,92 @@ class PetraActionExecutionTest {
         assertNull("lastPetraActionKey must remain null after reject exception", service.lastPetraActionKey)
         assertEquals("lastPetraActionAtMs must remain 0 after reject exception", 0L, service.lastPetraActionAtMs)
     }
+
+    @Test
+    fun `47 Accept fresh-key duplicate suppression`() {
+        val boundsA = Rect(10, 20, 30, 40)
+        val boundsB = Rect(200, 400, 600, 800)
+
+        val previousHierarchy = buildPetraHierarchy(acceptBounds = boundsB)
+        val previousKey = ProductShellAccessibilityService.buildPetraActionKey(
+            ProductShellAccessibilityService.ACTION_TYPE_ACCEPT,
+            createStandardOrder(),
+            previousHierarchy.acceptNode!!
+        )
+        service.lastPetraActionKey = previousKey
+        service.lastPetraActionAtMs = 1000L
+
+        val originalHierarchy = buildPetraHierarchy(acceptBounds = boundsA)
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(acceptBounds = boundsB)
+        val settings = createSettings()
+        var gestureDispatched = false
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1200L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatched = true; true }
+        )
+
+        assertFalse("Accept gesture should be suppressed by fresh-key duplicate check", result)
+        assertFalse("Gesture should never be dispatched", gestureDispatched)
+        assertEquals(previousKey, service.lastPetraActionKey)
+        assertEquals(1000L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `48 Reject fresh-key duplicate suppression`() {
+        val boundsA = Rect(50, 60, 70, 80)
+        val boundsB = Rect(500, 700, 800, 800)
+
+        val previousHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = boundsB)
+        val previousKey = ProductShellAccessibilityService.buildPetraActionKey(
+            ProductShellAccessibilityService.ACTION_TYPE_REJECT,
+            createStandardOrder(etaMinutes = 15),
+            previousHierarchy.rejectNode!!
+        )
+        service.lastPetraActionKey = previousKey
+        service.lastPetraActionAtMs = 1000L
+
+        val originalHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = boundsA)
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(etaMinutes = 15),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = boundsB)
+        val settings = createSettings(rejectNonMatching = true, maxEta = 10)
+        var gestureDispatched = false
+
+        val result = service.attemptPetraReject(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1200L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatched = true; true }
+        )
+
+        assertFalse("Reject gesture should be suppressed by fresh-key duplicate check", result)
+        assertFalse("Gesture should never be dispatched", gestureDispatched)
+        assertEquals(previousKey, service.lastPetraActionKey)
+        assertEquals(1000L, service.lastPetraActionAtMs)
+    }
 }
