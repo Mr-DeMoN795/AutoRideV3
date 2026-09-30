@@ -53,6 +53,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.account.PublicAccountId
 import com.example.service.ProductShellAccessibilityService
+import com.example.service.KeepAliveService
 import com.example.service.FirebaseManager
 import com.example.service.DeviceManager
 import com.example.service.DeviceCheck
@@ -1289,6 +1290,13 @@ fun AutoClickerDashboard(
     // Check permissions on screen resume / lifecycle start
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.checkPermissions(context)
+        if (ProductShellAccessibilityService.isServiceRunning && !KeepAliveService.isKeepAliveRunning) {
+            try {
+                KeepAliveService.start(context)
+            } catch (_: Throwable) {
+                // Fail-open: Never disrupt app or automation
+            }
+        }
     }
 
     // Trigger native permission requests and native-looking custom dialogs sequentially

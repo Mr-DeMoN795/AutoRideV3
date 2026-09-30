@@ -36,6 +36,9 @@ data class DiagnosticSnapshot(
             ServiceHealth.HealthState.DISCONNECTED -> "Disconnected"
         }
 
+    val taxiEventActivityStatusText: String
+        get() = eventPipelineStatusText
+
     val batteryStatusText: String
         get() = when (batteryOptimizationStatus) {
             BatteryOptimizationStatus.BatteryOptimizationState.EXEMPT -> "Unrestricted"
@@ -116,7 +119,7 @@ object ServiceDiagnostics {
             appendLine("Android Version: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Accessibility: ${snapshot.accessibilityStatusText}")
             appendLine("Protection Service: ${snapshot.protectionStatusText}")
-            appendLine("Event Pipeline: ${snapshot.eventPipelineStatusText}")
+            appendLine("Taxi Event Activity: ${snapshot.taxiEventActivityStatusText}")
             appendLine("Battery Optimization: ${snapshot.batteryStatusText}")
             appendLine("Last Accessibility Event: ${formatRelativeTime(snapshot.lastAccessibilityEventAtMs, nowMs)}")
             appendLine("Last Relevant Taxi Event: ${formatRelativeTime(snapshot.lastRelevantTaxiEventAtMs, nowMs)}")

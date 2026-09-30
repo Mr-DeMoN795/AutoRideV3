@@ -24,24 +24,28 @@ class KeepAliveService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @Volatile
+    private var isPromotedToForeground = false
+
     override fun onCreate() {
         super.onCreate()
         promoteToForeground()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        promoteToForeground()
-        return START_STICKY
+        return if (isPromotedToForeground) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {
         isKeepAliveRunning = false
+        isPromotedToForeground = false
         super.onDestroy()
     }
 
     fun getHealthSnapshot(): ServiceHealth.ServiceHealthSnapshot = ServiceHealth.getSnapshot()
 
     private fun promoteToForeground() {
+        if (isPromotedToForeground) return
         try {
             ensureNotificationChannel()
             val notification = buildNotification()
@@ -55,10 +59,17 @@ class KeepAliveService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
             isKeepAliveRunning = true
+            isPromotedToForeground = true
         } catch (e: Throwable) {
             isKeepAliveRunning = false
+            isPromotedToForeground = false
             // Fail-open: Notification or foreground promotion errors must never crash the service or app
             Log.w(TAG, "Fail-open: Could not promote KeepAliveService to foreground: ${e.message}")
+            try {
+                stopSelf()
+            } catch (_: Throwable) {
+                // Best-effort cleanup
+            }
         }
     }
 

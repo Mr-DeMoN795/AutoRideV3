@@ -19,7 +19,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,6 +35,7 @@ import com.example.service.BatteryOptimizationStatus
 import com.example.service.DiagnosticSnapshot
 import com.example.service.ServiceDiagnostics
 import com.example.service.ServiceHealth
+import kotlinx.coroutines.delay
 
 private val HealthCardDark = Color(0xFF151B20)
 private val HealthGold = Color(0xFFF5B82E)
@@ -47,11 +52,24 @@ fun ServiceHealthCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val snapshot: DiagnosticSnapshot? = remember {
-        try {
-            ServiceDiagnostics.capture(context)
-        } catch (_: Throwable) {
-            null
+    var snapshot by remember {
+        mutableStateOf<DiagnosticSnapshot?>(
+            try {
+                ServiceDiagnostics.capture(context)
+            } catch (_: Throwable) {
+                null
+            }
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2_000L)
+            try {
+                snapshot = ServiceDiagnostics.capture(context)
+            } catch (_: Throwable) {
+                // Fail-open: keep current or null
+            }
         }
     }
 
@@ -81,7 +99,8 @@ fun ServiceHealthCard(
                 fontSize = 11.sp
             )
 
-            if (snapshot == null) {
+            val currentSnapshot = snapshot
+            if (currentSnapshot == null) {
                 Text(
                     text = t("الحالة غير متوفرة", "Status unavailable"),
                     color = HealthDanger,
@@ -91,31 +110,31 @@ fun ServiceHealthCard(
                 // 1. Accessibility Row
                 HealthStatusRow(
                     label = t("إمكانية الوصول", "Accessibility"),
-                    statusText = if (snapshot.serviceConnected) t("✓ متصل", "✓ Connected") else t("⚠ غير متصل", "⚠ Disconnected"),
-                    statusColor = if (snapshot.serviceConnected) HealthSuccess else HealthDanger
+                    statusText = if (currentSnapshot.serviceConnected) t("✓ متصل", "✓ Connected") else t("⚠ غير متصل", "⚠ Disconnected"),
+                    statusColor = if (currentSnapshot.serviceConnected) HealthSuccess else HealthDanger
                 )
 
                 // 2. Protection Service Row
                 HealthStatusRow(
                     label = t("خدمة الحماية", "Protection Service"),
-                    statusText = if (snapshot.keepAliveRunning) t("✓ تعمل", "✓ Running") else t("⚠ متوقفة", "⚠ Not Running"),
-                    statusColor = if (snapshot.keepAliveRunning) HealthSuccess else HealthWarning
+                    statusText = if (currentSnapshot.keepAliveRunning) t("✓ تعمل", "✓ Running") else t("⚠ متوقفة", "⚠ Not Running"),
+                    statusColor = if (currentSnapshot.keepAliveRunning) HealthSuccess else HealthWarning
                 )
 
-                // 3. Event Pipeline Row
-                val (pipelineText, pipelineColor) = when (snapshot.healthClassification) {
+                // 3. Taxi Event Activity Row
+                val (pipelineText, pipelineColor) = when (currentSnapshot.healthClassification) {
                     ServiceHealth.HealthState.CONNECTED_ACTIVE -> Pair(t("✓ نشطة", "✓ Active"), HealthSuccess)
                     ServiceHealth.HealthState.CONNECTED_IDLE -> Pair(t("خاملة", "Idle"), HealthWarning)
                     ServiceHealth.HealthState.DISCONNECTED -> Pair(t("متوقفة", "Disconnected"), HealthDanger)
                 }
                 HealthStatusRow(
-                    label = t("معالجة الأحداث", "Event Pipeline"),
+                    label = t("نشاط أحداث تطبيق التاكسي", "Taxi Event Activity"),
                     statusText = pipelineText,
                     statusColor = pipelineColor
                 )
 
                 // 4. Battery Optimization Row
-                val (batteryText, batteryColor) = when (snapshot.batteryOptimizationStatus) {
+                val (batteryText, batteryColor) = when (currentSnapshot.batteryOptimizationStatus) {
                     BatteryOptimizationStatus.BatteryOptimizationState.EXEMPT -> Pair(t("✓ غير مقيد", "✓ Unrestricted"), HealthSuccess)
                     BatteryOptimizationStatus.BatteryOptimizationState.RESTRICTED -> Pair(t("⚠ مقيد", "⚠ Restricted"), HealthWarning)
                     BatteryOptimizationStatus.BatteryOptimizationState.UNKNOWN -> Pair(t("غير معروف", "Unknown"), HealthMuted)
@@ -127,7 +146,7 @@ fun ServiceHealthCard(
                 )
 
                 // Safe User Actions
-                if (!snapshot.serviceConnected) {
+                if (!currentSnapshot.serviceConnected) {
                     Button(
                         onClick = onAccessibilityFix,
                         modifier = Modifier.fillMaxWidth(),
@@ -141,7 +160,7 @@ fun ServiceHealthCard(
                     }
                 }
 
-                if (snapshot.batteryOptimizationStatus == BatteryOptimizationStatus.BatteryOptimizationState.RESTRICTED) {
+                if (currentSnapshot.batteryOptimizationStatus == BatteryOptimizationStatus.BatteryOptimizationState.RESTRICTED) {
                     Button(
                         onClick = onBatteryFix,
                         modifier = Modifier.fillMaxWidth(),
@@ -155,7 +174,7 @@ fun ServiceHealthCard(
                     }
                 }
 
-                if (!snapshot.keepAliveRunning) {
+                if (!currentSnapshot.keepAliveRunning) {
                     Text(
                         text = t(
                             "خدمة الحماية لا تعمل. أعد فتح AutoRide إذا استمرت المشكلة.",

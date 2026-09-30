@@ -133,7 +133,7 @@ class ServiceHealthUITest {
         assertTrue(report.contains("Accessibility: Connected"))
         assertTrue(report.contains("Device:"))
         assertTrue(report.contains("Android Version:"))
-        assertTrue(report.contains("Event Pipeline:"))
+        assertTrue(report.contains("Taxi Event Activity:"))
         assertTrue(report.contains("Battery Optimization:"))
     }
 
