@@ -1417,7 +1417,11 @@ fun AutoClickerDashboard(
                     onLanguageChanged(if (appLanguage == "ar") "en" else "ar")
                 },
                 onRunToggle = {
-                    if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
+                    if (isOverlayActiveState) {
+                        context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                            action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
+                        })
+                    } else if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
                         showSubscriptionPlansDialog = true
                     } else if (!SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)) {
                         Toast.makeText(context, t("تعذر التحقق من الاشتراك", "Subscription could not be verified"), Toast.LENGTH_LONG).show()

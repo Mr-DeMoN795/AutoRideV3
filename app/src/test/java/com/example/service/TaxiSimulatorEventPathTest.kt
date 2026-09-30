@@ -1,0 +1,129 @@
+package com.example.service
+
+import android.content.Context
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** Android event -> acquisition -> unchanged scan/parse/match -> ACTION_CLICK integration.
+ * Nodes are Robolectric fixtures; installed simulator APK/device runs are a separate validation. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class TaxiSimulatorEventPathTest {
+    private lateinit var service: ProductShellAccessibilityService
+    private lateinit var context: Context
+    private var pkg = TaxiTestIdentity.JEENY_TEST
+    private var accepts = 0
+    private var rejects = 0
+    private val prefs get() = context.getSharedPreferences("taxi_clicker_prefs", 0)
+
+    @Before fun setup() {
+        context = ApplicationProvider.getApplicationContext()
+        prefs.edit().clear().putString(TaxiAppPrefs.KEY_SELECTED_TAXI_APP, TaxiApp.ALL_SUPPORTED.name)
+            .putBoolean("is_price_enabled", true).putBoolean("is_price_greater", true)
+            .putBoolean("is_price_set", true).putFloat("price_condition", 3f)
+            .putBoolean("is_time_set", true).putInt("time_condition", 10)
+            .putBoolean("sound_on_accept", false).commit()
+        service = Robolectric.buildService(ProductShellAccessibilityService::class.java).create().get()
+        service.keepAliveStopper = {}
+        ProductShellAccessibilityService.isOverlayActiveFlow.value = true
+    }
+    @After fun cleanup() { service.onDestroy() }
+
+    private fun node(text: String? = null, id: String? = null): AccessibilityNodeInfo =
+        AccessibilityNodeInfo.obtain().apply {
+            packageName = pkg; this.text = text
+            id?.let { viewIdResourceName = "$pkg:id/$it" }
+            isEnabled = true; isVisibleToUser = true
+            setBoundsInScreen(Rect(10, 10, 300, 400))
+        }
+    private fun add(parent: AccessibilityNodeInfo, child: AccessibilityNodeInfo) {
+        shadowOf(parent).addChild(child)
+    }
+    private fun card(fare: String? = "3.50", eta: String = "5 minutes", location: String = "University"): AccessibilityNodeInfo {
+        val petra = pkg == TaxiTestIdentity.PETRA_TEST
+        val root = node()
+        val container = node(id = if (petra) "accept_reject_layout" else null); add(root, container)
+        fare?.let { add(container, node(if (petra) it else "Estimated fare $it JOD", if (petra) "estimated_trip_price" else null)) }
+        add(container, node(eta, if (petra) "estimated_time_to_pick_up" else null))
+        val locations = node(id = if (petra) "location_details_card_view" else null); add(container, locations)
+        val pickup = node(location, if (petra) "pick_up_location_title_text" else null)
+        if (!petra) add(locations, node().apply { contentDescription = "pick up icon" })
+        add(locations, pickup)
+        val accept = node(if (petra) "Accept" else "Accept offer", "accept_button").apply { isClickable = true }
+        val reject = node("Reject", "reject_button").apply { isClickable = true }
+        add(container, accept); add(container, reject)
+        shadowOf(accept).setOnPerformActionListener { action, _ ->
+            if (action == AccessibilityNodeInfo.ACTION_CLICK) { accepts++; true } else false
+        }
+        shadowOf(reject).setOnPerformActionListener { action, _ ->
+            if (action == AccessibilityNodeInfo.ACTION_CLICK) { rejects++; true } else false
+        }
+        return root
+    }
+    private fun event(root: AccessibilityNodeInfo) {
+        shadowOf(service).setRootInActiveWindow(root)
+        val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+        event.packageName = pkg
+        service.onAccessibilityEvent(event)
+    }
+
+    @Test fun `Jeeny simulator event reaches real accept action`() {
+        event(card()); assertEquals(1, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `Petra simulator event and resource aliases reach real accept action`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card()); assertEquals(1, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `Jeeny nonmatching order reaches opt-in reject`() {
+        prefs.edit().putBoolean("reject_order_with_x", true).commit()
+        event(card(fare = "1.00")); assertEquals(0, accepts); assertEquals(1, rejects)
+    }
+    @Test fun `Petra nonmatching order reaches opt-in reject`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        prefs.edit().putBoolean("reject_order_with_x", true).commit()
+        event(card(eta = "20 minutes")); assertEquals(0, accepts); assertEquals(1, rejects)
+    }
+    @Test fun `blocked Jeeny pickup prevents both actions`() {
+        prefs.edit().putStringSet("blocked_locations", setOf("Airport")).putBoolean("reject_order_with_x", true).commit()
+        event(card(location = "Airport Road")); assertEquals(0, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `blocked Petra pickup prevents both actions`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        prefs.edit().putStringSet("blocked_locations", setOf("Airport")).putBoolean("reject_order_with_x", true).commit()
+        event(card(location = "Airport Road")); assertEquals(0, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `partial card waits for a later event with complete evidence`() {
+        event(card(fare = null)); assertEquals(0, accepts)
+        event(card()); assertEquals(1, accepts)
+    }
+    @Test fun `same order update does not create a second accept`() {
+        event(card()); event(card()); assertEquals(1, accepts)
+    }
+    @Test fun `STOP blocks real simulator event processing`() {
+        service.onStartCommand(android.content.Intent().setAction(ProductShellAccessibilityService.ACTION_STOP_OVERLAY), 0, 1)
+        event(card()); assertEquals(0, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `provider selection blocks the other simulator`() {
+        prefs.edit().putString(TaxiAppPrefs.KEY_SELECTED_TAXI_APP, TaxiApp.PETRA_RIDE.name).commit()
+        event(card()); assertEquals(0, accepts)
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card()); assertEquals(1, accepts)
+    }
+    @Test fun `Petra confirmed trip aliases clear the pending accept`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card()); assertNotNull(service.pendingPetraAccept)
+        val trip = node(); add(trip, node("Active trip", "cancel_trip_card"))
+        event(trip); assertNull(service.pendingPetraAccept)
+    }
+}

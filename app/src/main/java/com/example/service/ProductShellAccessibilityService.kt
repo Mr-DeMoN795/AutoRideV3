@@ -90,7 +90,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     override fun onCreate() {
         super.onCreate()
-        overlayController = OverlayController(this, ::stopOverlay)
+        overlayController = OverlayController(this, ::stopOverlay) { attached ->
+            isOverlayActive = attached
+        }
         automationPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         currentSettings = buildSettingsSnapshot()
         automationPrefs.registerOnSharedPreferenceChangeListener(prefChangeListener)
@@ -125,7 +127,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             // Fail-open
         }
 
-        val packageName = event?.packageName?.toString() ?: return
+        val packageName = TaxiTestIdentity.packageName(event?.packageName?.toString()) ?: return
 
         if (packageName == JEENY_PACKAGE || packageName == PETRA_PACKAGE) {
             try {
@@ -134,6 +136,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 // Fail-open
             }
         }
+
+        if (!isOverlayActive) return
 
         val settings = currentSettings
 
@@ -301,13 +305,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): Boolean {
         val target = result.acceptNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
-        if (target.packageName?.toString() != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(target.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!target.isVisibleToUser) return false
         if (!target.isEnabled) return false
         if (!isPetraAcceptNode(target)) return false
         val container = result.orderContainer
-        if (container.packageName?.toString() != PETRA_PACKAGE) return false
-        if (container.viewIdResourceName != ID_PETRA_ACCEPT_REJECT_LAYOUT) return false
+        if (TaxiTestIdentity.packageName(container.packageName?.toString()) != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.resourceId(container.viewIdResourceName) != ID_PETRA_ACCEPT_REJECT_LAYOUT) return false
         if (!isDescendantOf(target, container, getParent)) return false
 
         val actionKey = buildPetraActionKey(ACTION_TYPE_ACCEPT, result.order, target)
@@ -335,7 +339,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             if (!isDescendantOf(parent, container, getParent)) {
                 break
             }
-            if (parent.packageName?.toString() != PETRA_PACKAGE) {
+            if (TaxiTestIdentity.packageName(parent.packageName?.toString()) != PETRA_PACKAGE) {
                 break
             }
             if (!parent.isVisibleToUser || !parent.isEnabled || !parent.isClickable) {
@@ -366,13 +370,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (buildPetraOrderFingerprint(result.order) != buildPetraOrderFingerprint(fresh.order)) return false
 
         val freshAccept = fresh.acceptNode ?: return false
-        if (freshAccept.packageName?.toString() != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(freshAccept.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!freshAccept.isVisibleToUser || !freshAccept.isEnabled) return false
         if (!isPetraAcceptNode(freshAccept)) return false
 
         val freshContainer = fresh.orderContainer
-        if (freshContainer.packageName?.toString() != PETRA_PACKAGE) return false
-        if (freshContainer.viewIdResourceName != ID_PETRA_ACCEPT_REJECT_LAYOUT) return false
+        if (TaxiTestIdentity.packageName(freshContainer.packageName?.toString()) != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.resourceId(freshContainer.viewIdResourceName) != ID_PETRA_ACCEPT_REJECT_LAYOUT) return false
         if (!isDescendantOf(freshAccept, freshContainer, getParent)) return false
 
         val freshBounds = Rect()
@@ -426,7 +430,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): Boolean {
         val target = result.rejectNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
-        if (target.packageName?.toString() != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(target.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!target.isVisibleToUser) return false
         if (!target.isEnabled) return false
         if (!isPetraRejectNode(target)) return false
@@ -450,7 +454,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             depth++
             current = parent
 
-            if (parent.packageName?.toString() != PETRA_PACKAGE) {
+            if (TaxiTestIdentity.packageName(parent.packageName?.toString()) != PETRA_PACKAGE) {
                 break
             }
             if (!parent.isVisibleToUser || !parent.isEnabled || !parent.isClickable) {
@@ -481,7 +485,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (buildPetraOrderFingerprint(result.order) != buildPetraOrderFingerprint(fresh.order)) return false
 
         val freshReject = fresh.rejectNode ?: return false
-        if (freshReject.packageName?.toString() != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(freshReject.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!freshReject.isVisibleToUser || !freshReject.isEnabled) return false
         if (!isPetraRejectNode(freshReject)) return false
 
@@ -535,7 +539,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         // 1. rootInActiveWindow
         val activeRoot = getRoot()
-        if (activeRoot != null && activeRoot.packageName?.toString() == PETRA_PACKAGE) {
+        if (activeRoot != null && TaxiTestIdentity.packageName(activeRoot.packageName?.toString()) == PETRA_PACKAGE) {
             val rootResult = scanPetra(
                 root = activeRoot,
                 settings = settings,
@@ -561,7 +565,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 fallbackWindowsInspected++
 
                 val windowRoot = window.root ?: continue
-                if (windowRoot.packageName?.toString() == PETRA_PACKAGE && windowRoot != activeRoot) {
+                if (TaxiTestIdentity.packageName(windowRoot.packageName?.toString()) == PETRA_PACKAGE && windowRoot != activeRoot) {
                     val fallbackResult = scanPetra(
                         root = windowRoot,
                         settings = settings,
@@ -591,7 +595,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): List<AccessibilityNodeInfo> {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         val activeRoot = getRoot()
-        if (activeRoot != null && activeRoot.packageName?.toString() == PETRA_PACKAGE) {
+        if (activeRoot != null && TaxiTestIdentity.packageName(activeRoot.packageName?.toString()) == PETRA_PACKAGE) {
             roots.add(activeRoot)
         }
 
@@ -604,7 +608,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 inspected++
 
                 val windowRoot = window.root ?: continue
-                if (windowRoot.packageName?.toString() == PETRA_PACKAGE && windowRoot != activeRoot && !roots.contains(windowRoot)) {
+                if (TaxiTestIdentity.packageName(windowRoot.packageName?.toString()) == PETRA_PACKAGE && windowRoot != activeRoot && !roots.contains(windowRoot)) {
                     roots.add(windowRoot)
                 }
             }
@@ -613,18 +617,18 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     internal fun isPetraActiveTripAnchor(node: AccessibilityNodeInfo): Boolean {
-        if (node.packageName?.toString() != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!node.isVisibleToUser || !node.isEnabled) return false
-        val id = node.viewIdResourceName ?: return false
+        val id = TaxiTestIdentity.resourceId(node.viewIdResourceName) ?: return false
         return id == ID_PETRA_CANCEL_TRIP_CARD ||
                id == ID_PETRA_TRIP_HELP_LAYOUT ||
                id == ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON
     }
 
     internal fun isPetraIncomingOfferIndicator(node: AccessibilityNodeInfo): Boolean {
-        if (node.packageName?.toString() != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!node.isVisibleToUser || !node.isEnabled) return false
-        val id = node.viewIdResourceName
+        val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
         if (id == ID_PETRA_ACCEPT_REJECT_LAYOUT) return true
         if (isPetraAcceptNode(node)) return true
         return false
@@ -635,7 +639,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         maxNodes: Int = MAX_PETRA_POST_ACCEPT_NODES,
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
     ): PetraPostAcceptScanResult {
-        if (root.packageName?.toString() != PETRA_PACKAGE) {
+        if (TaxiTestIdentity.packageName(root.packageName?.toString()) != PETRA_PACKAGE) {
             return PetraPostAcceptScanResult(
                 offerPresent = false,
                 anchorPresent = false,
@@ -654,7 +658,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val node = queue.removeFirst()
             visited++
 
-            if (node.packageName?.toString() == PETRA_PACKAGE) {
+            if (TaxiTestIdentity.packageName(node.packageName?.toString()) == PETRA_PACKAGE) {
                 if (!offerPresent && isPetraIncomingOfferIndicator(node)) {
                     offerPresent = true
                 }
@@ -965,7 +969,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             depth++
             current = parent
 
-            if (parent.packageName?.toString() != PETRA_PACKAGE) {
+            if (TaxiTestIdentity.packageName(parent.packageName?.toString()) != PETRA_PACKAGE) {
                 break
             }
             if (!parent.isVisibleToUser || !parent.isEnabled || !parent.isClickable) {
@@ -1005,9 +1009,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     internal fun isPetraNavigationNode(node: AccessibilityNodeInfo): Boolean {
-        if (node.packageName?.toString() != PETRA_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!node.isVisibleToUser || !node.isEnabled) return false
-        val id = node.viewIdResourceName
+        val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
         if (id == ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON) return true
         val text = node.text?.toString()?.trim()
         val desc = node.contentDescription?.toString()?.trim()
@@ -1040,7 +1044,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         // 1. event.source fast candidate
         val source = getSource()
-        if (source != null && source.packageName?.toString() == PETRA_PACKAGE) {
+        if (source != null && TaxiTestIdentity.packageName(source.packageName?.toString()) == PETRA_PACKAGE) {
             val container = findPetraOrderContainer(source, getParent)
             if (container != null) {
                 val sourceResult = scanPetra(
@@ -1059,7 +1063,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         // 2. rootInActiveWindow
         val activeRoot = getRoot()
-        if (activeRoot != null && activeRoot.packageName?.toString() == PETRA_PACKAGE) {
+        if (activeRoot != null && TaxiTestIdentity.packageName(activeRoot.packageName?.toString()) == PETRA_PACKAGE) {
             val rootResult = scanPetra(
                 root = activeRoot,
                 settings = settings,
@@ -1085,7 +1089,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 fallbackWindowsInspected++
 
                 val windowRoot = window.root ?: continue
-                if (windowRoot.packageName?.toString() == PETRA_PACKAGE && windowRoot != activeRoot) {
+                if (TaxiTestIdentity.packageName(windowRoot.packageName?.toString()) == PETRA_PACKAGE && windowRoot != activeRoot) {
                     val fallbackResult = scanPetra(
                         root = windowRoot,
                         settings = settings,
@@ -1115,7 +1119,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
         isSourceScan: Boolean
     ): PetraScanResult? {
-        if (root.packageName?.toString() != PETRA_PACKAGE) return null
+        if (TaxiTestIdentity.packageName(root.packageName?.toString()) != PETRA_PACKAGE) return null
 
         val pending = ArrayDeque<AccessibilityNodeInfo>()
         pending.add(root)
@@ -1135,8 +1139,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val node = pending.removeFirst()
             visited++
 
-            if (node.packageName?.toString() == PETRA_PACKAGE) {
-                val id = node.viewIdResourceName
+            if (TaxiTestIdentity.packageName(node.packageName?.toString()) == PETRA_PACKAGE) {
+                val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
 
                 if (!isSourceScan && orderContainer == null && id == ID_PETRA_ACCEPT_REJECT_LAYOUT) {
                     orderContainer = node
@@ -1172,7 +1176,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     if (isPetraLocationScopeNode(node, getParent)) {
                         locationScopeNodes.add(node)
                         if (blockedMatch == null && settings.blockedLocations.any { it.isNotBlank() } &&
-                            node.packageName?.toString() == PETRA_PACKAGE && node.isVisibleToUser && node.isEnabled
+                            TaxiTestIdentity.packageName(node.packageName?.toString()) == PETRA_PACKAGE && node.isVisibleToUser && node.isEnabled
                         ) {
                             val texts = listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
                             for (rawText in texts) {
@@ -1263,7 +1267,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         // A. event.source fast candidate
         val source = getSource()
-        if (source != null && source.packageName?.toString() == JEENY_PACKAGE) {
+        if (source != null && TaxiTestIdentity.packageName(source.packageName?.toString()) == JEENY_PACKAGE) {
             val probeResult = scanJeeny(source, settings, MAX_JEENY_SOURCE_VISITED_NODES, getChildren, getParent)
             if (probeResult != null) {
                 if (probeResult.blocked) {
@@ -1278,7 +1282,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         // B. rootInActiveWindow
         val activeRoot = getRoot()
-        if (activeRoot != null && activeRoot.packageName?.toString() == JEENY_PACKAGE) {
+        if (activeRoot != null && TaxiTestIdentity.packageName(activeRoot.packageName?.toString()) == JEENY_PACKAGE) {
             val rootResult = scanJeeny(activeRoot, settings, MAX_JEENY_VISITED_NODES, getChildren, getParent)
             if (rootResult != null) {
                 return rootResult
@@ -1296,7 +1300,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 fallbackWindowsInspected++
 
                 val windowRoot = window.root ?: continue
-                if (windowRoot.packageName?.toString() == JEENY_PACKAGE && windowRoot != activeRoot) {
+                if (TaxiTestIdentity.packageName(windowRoot.packageName?.toString()) == JEENY_PACKAGE && windowRoot != activeRoot) {
                     val fallbackResult = scanJeeny(windowRoot, settings, MAX_JEENY_VISITED_NODES, getChildren, getParent)
                     if (fallbackResult != null) {
                         return fallbackResult
@@ -1317,7 +1321,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
     ): JeenyScanResult? {
-        if (root.packageName?.toString() != JEENY_PACKAGE) {
+        if (TaxiTestIdentity.packageName(root.packageName?.toString()) != JEENY_PACKAGE) {
             return null
         }
 
@@ -1551,7 +1555,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     private fun isUsableJeenyNode(node: AccessibilityNodeInfo): Boolean {
-        return node.packageName?.toString() == JEENY_PACKAGE && node.isEnabled && node.isVisibleToUser
+        return TaxiTestIdentity.packageName(node.packageName?.toString()) == JEENY_PACKAGE && node.isEnabled && node.isVisibleToUser
     }
 
     private fun buildSettingsSnapshot(): SettingsSnapshot {
@@ -1660,7 +1664,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     private fun showOverlay() {
-        if (!Settings.canDrawOverlays(this)) {
+        if (!isServiceRunning || !Settings.canDrawOverlays(this)) {
             isOverlayActive = false
             return
         }
@@ -1669,6 +1673,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     private fun stopOverlay() {
+        clearAllTransientState()
         if (::overlayController.isInitialized) overlayController.removeWindows()
         isOverlayActive = false
     }
@@ -1981,7 +1986,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         maxNodes: Int = MAX_POST_ACCEPT_CONFIRMATION_NODES,
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
     ): AccessibilityNodeInfo? {
-        if (root.packageName?.toString() != JEENY_PACKAGE) return null
+        if (TaxiTestIdentity.packageName(root.packageName?.toString()) != JEENY_PACKAGE) return null
 
         val pending = ArrayDeque<AccessibilityNodeInfo>()
         pending.add(root)
@@ -1991,7 +1996,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val node = pending.removeFirst()
             visited++
 
-            if (node.packageName?.toString() == JEENY_PACKAGE &&
+            if (TaxiTestIdentity.packageName(node.packageName?.toString()) == JEENY_PACKAGE &&
                 node.isEnabled &&
                 node.isVisibleToUser
             ) {
@@ -2025,7 +2030,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val bounds = Rect()
 
         while (current != null && depth < maxDepth) {
-            if (current.packageName?.toString() == JEENY_PACKAGE &&
+            if (TaxiTestIdentity.packageName(current.packageName?.toString()) == JEENY_PACKAGE &&
                 current.isEnabled &&
                 current.isVisibleToUser &&
                 current.isClickable
@@ -2046,7 +2051,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         boundsOut: Rect? = null
     ): Boolean {
         if (target == null) return false
-        if (target.packageName?.toString() != JEENY_PACKAGE) return false
+        if (TaxiTestIdentity.packageName(target.packageName?.toString()) != JEENY_PACKAGE) return false
         if (!target.isEnabled || !target.isVisibleToUser) return false
 
         val bounds = boundsOut ?: Rect()
@@ -2138,7 +2143,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): List<AccessibilityNodeInfo> {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         val activeRoot = getRoot()
-        if (activeRoot != null && activeRoot.packageName?.toString() == JEENY_PACKAGE) {
+        if (activeRoot != null && TaxiTestIdentity.packageName(activeRoot.packageName?.toString()) == JEENY_PACKAGE) {
             roots.add(activeRoot)
         }
 
@@ -2151,7 +2156,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 inspected++
 
                 val windowRoot = window.root ?: continue
-                if (windowRoot.packageName?.toString() == JEENY_PACKAGE && !roots.contains(windowRoot)) {
+                if (TaxiTestIdentity.packageName(windowRoot.packageName?.toString()) == JEENY_PACKAGE && !roots.contains(windowRoot)) {
                     roots.add(windowRoot)
                 }
             }
@@ -2692,7 +2697,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val bounds = android.graphics.Rect()
 
             while (current != null && depth < MAX_ORDER_ANCESTOR_DEPTH) {
-                if (current.packageName?.toString() == JEENY_PACKAGE) {
+                if (TaxiTestIdentity.packageName(current.packageName?.toString()) == JEENY_PACKAGE) {
                     current.getBoundsInScreen(bounds)
                     if (!bounds.isEmpty) {
                         val containsEta = isDescendantOf(etaNode, current, getParent)
@@ -2757,7 +2762,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val bounds = android.graphics.Rect()
 
             while (current != null && depth < MAX_LOCATION_SCOPE_ANCESTOR_DEPTH) {
-                if (current.packageName?.toString() == JEENY_PACKAGE) {
+                if (TaxiTestIdentity.packageName(current.packageName?.toString()) == JEENY_PACKAGE) {
                     current.getBoundsInScreen(bounds)
                     if (!bounds.isEmpty) {
                         if (isDescendantOf(current, orderContainer, getParent)) {
@@ -2832,7 +2837,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             if (validBlocked.isEmpty()) return null
 
             for (node in nodes) {
-                if (node.packageName?.toString() != JEENY_PACKAGE || !node.isVisibleToUser || !node.isEnabled) {
+                if (TaxiTestIdentity.packageName(node.packageName?.toString()) != JEENY_PACKAGE || !node.isVisibleToUser || !node.isEnabled) {
                     continue
                 }
                 if (isNonLocationControlNode(node)) {
@@ -2925,7 +2930,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             boundsOut: Rect? = null
         ): Boolean {
             if (target == null) return false
-            if (target.packageName?.toString() != JEENY_PACKAGE) return false
+            if (TaxiTestIdentity.packageName(target.packageName?.toString()) != JEENY_PACKAGE) return false
             if (!target.isEnabled) return false
             if (!target.isVisibleToUser) return false
 
@@ -2962,7 +2967,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     break
                 }
 
-                if (current.packageName?.toString() == JEENY_PACKAGE &&
+                if (TaxiTestIdentity.packageName(current.packageName?.toString()) == JEENY_PACKAGE &&
                     current.isEnabled &&
                     current.isVisibleToUser &&
                     current.isClickable
@@ -3032,9 +3037,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         )
 
         internal fun isPetraAcceptNode(node: AccessibilityNodeInfo): Boolean {
-            if (node.packageName?.toString() != PETRA_PACKAGE) return false
+            if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE) return false
             if (!node.isEnabled || !node.isVisibleToUser) return false
-            val id = node.viewIdResourceName
+            val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
             if (id == ID_PETRA_ACCEPT_BUTTON) return true
             val text = node.text?.toString()?.trim()
             val desc = node.contentDescription?.toString()?.trim()
@@ -3048,9 +3053,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         internal fun isPetraRejectNode(node: AccessibilityNodeInfo): Boolean {
-            if (node.packageName?.toString() != PETRA_PACKAGE) return false
+            if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE) return false
             if (!node.isEnabled || !node.isVisibleToUser) return false
-            val id = node.viewIdResourceName
+            val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
             if (id == ID_PETRA_REJECT_BUTTON) return true
             val text = node.text?.toString()?.trim()
             val desc = node.contentDescription?.toString()?.trim()
@@ -3067,10 +3072,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
             node: AccessibilityNodeInfo,
             getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
         ): Boolean {
-            if (node.packageName?.toString() != PETRA_PACKAGE) {
+            if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE) {
                 return false
             }
-            val id = node.viewIdResourceName
+            val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
             if (id == ID_PETRA_ACCEPT_BUTTON || id == ID_PETRA_REJECT_BUTTON ||
                 id == ID_PETRA_ESTIMATED_TRIP_PRICE || id == ID_PETRA_ESTIMATED_TIME_TO_PICK_UP ||
                 isPetraAcceptNode(node) || isPetraRejectNode(node)
@@ -3083,7 +3088,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             var current = getParent(node)
             var depth = 0
             while (current != null && depth < 6) {
-                val parentId = current.viewIdResourceName
+                val parentId = TaxiTestIdentity.resourceId(current.viewIdResourceName)
                 if (parentId in PETRA_LOCATION_CONTAINER_IDS) {
                     return true
                 }
@@ -3105,7 +3110,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             if (validBlocked.isEmpty()) return null
 
             for (node in nodes) {
-                if (node.packageName?.toString() != PETRA_PACKAGE || !node.isVisibleToUser || !node.isEnabled) {
+                if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE || !node.isVisibleToUser || !node.isEnabled) {
                     continue
                 }
                 if (!isPetraLocationScopeNode(node, getParent)) {
@@ -3134,14 +3139,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
             source: AccessibilityNodeInfo,
             getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
         ): AccessibilityNodeInfo? {
-            if (source.packageName?.toString() != PETRA_PACKAGE) return null
-            if (source.viewIdResourceName == ID_PETRA_ACCEPT_REJECT_LAYOUT) return source
+            if (TaxiTestIdentity.packageName(source.packageName?.toString()) != PETRA_PACKAGE) return null
+            if (TaxiTestIdentity.resourceId(source.viewIdResourceName) == ID_PETRA_ACCEPT_REJECT_LAYOUT) return source
 
             var current = getParent(source)
             var depth = 0
             while (current != null && depth < MAX_PETRA_ORDER_ANCESTOR_DEPTH) {
-                if (current.packageName?.toString() == PETRA_PACKAGE &&
-                    current.viewIdResourceName == ID_PETRA_ACCEPT_REJECT_LAYOUT
+                if (TaxiTestIdentity.packageName(current.packageName?.toString()) == PETRA_PACKAGE &&
+                    TaxiTestIdentity.resourceId(current.viewIdResourceName) == ID_PETRA_ACCEPT_REJECT_LAYOUT
                 ) {
                     return current
                 }
@@ -3244,7 +3249,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             maxNodes: Int = MAX_POST_ACCEPT_CONFIRMATION_NODES,
             getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
         ): PostAcceptScanResult {
-            if (root.packageName?.toString() != JEENY_PACKAGE) {
+            if (TaxiTestIdentity.packageName(root.packageName?.toString()) != JEENY_PACKAGE) {
                 return PostAcceptScanResult(
                     offerPresent = false,
                     directionsPresent = false,
@@ -3263,7 +3268,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 val node = pending.removeFirst()
                 visited++
 
-                if (node.packageName?.toString() == JEENY_PACKAGE) {
+                if (TaxiTestIdentity.packageName(node.packageName?.toString()) == JEENY_PACKAGE) {
                     val text = node.text?.toString()
                     val desc = node.contentDescription?.toString()
 

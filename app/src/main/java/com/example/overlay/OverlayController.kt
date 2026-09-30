@@ -34,7 +34,8 @@ import com.example.service.CurrencyHelper
 // Tapping the bubble opens the local conditions editor.
 class OverlayController(
     private val context: Context,
-    private val onCloseRequested: () -> Unit
+    private val onCloseRequested: () -> Unit,
+    private val onBubbleAttachmentChanged: (Boolean) -> Unit = {}
 ) {
 
     private val windowManager: WindowManager =
@@ -82,6 +83,14 @@ private var bubbleView: View? = null
             clipChildren = false
             clipToPadding = false
         }
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                if (bubbleView === view) onBubbleAttachmentChanged(true)
+            }
+            override fun onViewDetachedFromWindow(view: View) {
+                if (bubbleView === view) onBubbleAttachmentChanged(false)
+            }
+        })
 
         val bubbleSize = dp(64f)
         val mainBubble = FrameLayout(context).apply {

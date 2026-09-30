@@ -1,0 +1,15 @@
+<resources>
+    <item type="id" name="accept_reject_layout" />
+    <item type="id" name="estimated_trip_price" />
+    <item type="id" name="estimated_time_to_pick_up" />
+    <item type="id" name="location_details_card_view" />
+    <item type="id" name="pick_up_location_title_text" />
+    <item type="id" name="stop_points_recycler" />
+    <item type="id" name="drop_off_content_layout" />
+    <item type="id" name="drop_off_location_title_label" />
+    <item type="id" name="accept_button" />
+    <item type="id" name="reject_button" />
+    <item type="id" name="cancel_trip_card" />
+    <item type="id" name="trip_help_layout" />
+    <item type="id" name="navigate_with_google_button" />
+</resources>

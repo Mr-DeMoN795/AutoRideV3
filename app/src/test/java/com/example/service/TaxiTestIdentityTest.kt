@@ -1,0 +1,47 @@
+package com.example.service
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.security.MessageDigest
+
+class TaxiTestIdentityTest {
+    @Test fun `debug aliases preserve real provider identities`() {
+        assertEquals(ProductShellAccessibilityService.JEENY_PACKAGE, TaxiTestIdentity.packageName("com.example.mocktaxi", true))
+        assertEquals(ProductShellAccessibilityService.PETRA_PACKAGE, TaxiTestIdentity.packageName("com.example.mockpetra", true))
+        assertEquals("com.other.app", TaxiTestIdentity.packageName("com.other.app", true))
+        assertNull(TaxiTestIdentity.packageName(null, true))
+    }
+    @Test fun `release never aliases simulator identities or resource IDs`() {
+        for (pkg in listOf("com.example.mocktaxi", "com.example.mockpetra")) {
+            assertEquals(pkg, TaxiTestIdentity.packageName(pkg, false))
+            assertEquals("$pkg:id/accept_button", TaxiTestIdentity.resourceId("$pkg:id/accept_button", false))
+        }
+    }
+    @Test fun `Petra debug resource IDs preserve all semantic names`() {
+        assertEquals(ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT,
+            TaxiTestIdentity.resourceId("com.example.mockpetra:id/accept_reject_layout", true))
+        assertEquals(ProductShellAccessibilityService.ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON,
+            TaxiTestIdentity.resourceId("com.example.mockpetra:id/navigate_with_google_button", true))
+        assertEquals("other:id/accept_button", TaxiTestIdentity.resourceId("other:id/accept_button", true))
+    }
+    @Test fun `release and debug accessibility filters are separated`() {
+        val release = File("src/main/res/xml/accessibility_service_config.xml").readText()
+        val debug = File("src/debug/res/xml/accessibility_service_config.xml").readText()
+        assertTrue(release.contains("android:packageNames=\"me.com.easytaxista,com.PetraRide_Captain\""))
+        assertFalse(release.contains("com.example.mock"))
+        assertTrue(debug.contains("me.com.easytaxista,com.PetraRide_Captain,com.example.mocktaxi,com.example.mockpetra"))
+    }
+    @Test fun `frozen service source is unchanged after removing the explicitly allowed wiring edits`() {
+        var src = File("src/main/java/com/example/service/ProductShellAccessibilityService.kt").readText()
+        src = Regex("TaxiTestIdentity\\.packageName\\((\\w+\\??\\.packageName\\?\\.toString\\(\\))\\)")
+            .replace(src, "$1")
+        src = Regex("TaxiTestIdentity\\.resourceId\\((\\w+\\.viewIdResourceName)\\)").replace(src, "$1")
+        src = src.replace("        if (!isOverlayActive) return\n\n", "")
+            .replace("        overlayController = OverlayController(this, ::stopOverlay) { attached ->\n            isOverlayActive = attached\n        }", "        overlayController = OverlayController(this, ::stopOverlay)")
+            .replace("if (!isServiceRunning || !Settings.canDrawOverlays(this))", "if (!Settings.canDrawOverlays(this))")
+            .replace("    private fun stopOverlay() {\n        clearAllTransientState()\n", "    private fun stopOverlay() {\n")
+        val sha = MessageDigest.getInstance("SHA-256").digest(src.toByteArray()).joinToString("") { "%02x".format(it) }
+        assertEquals("079a14c22d7754973dda2f5145bd45d44a8faf8ffdc83006674de33fd9de822e", sha)
+    }
+}

@@ -23,3 +23,4 @@ dependencyResolutionManagement {
 rootProject.name = "Auto Ride"
 
 include(":app")
+include(":jeenyTestApp", ":petraTestApp")

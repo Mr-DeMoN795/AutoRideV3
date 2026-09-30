@@ -273,7 +273,7 @@ fun AutoRideHomeScreen(
                         Icon(Icons.Default.PlayArrow, null, tint = Color.White)
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            if (isRunning) t("إيقاف", "Tap to Stop") else t("اضغط للتشغيل", "Tap to Run"),
+                            if (isRunning) t("إيقاف", "STOP") else t("تشغيل", "RUN"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
@@ -608,7 +608,7 @@ private fun PermissionStatusRow(
     isArabic: Boolean,
     onFix: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).clickable(enabled = !granted, onClick = onFix).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).clickable(onClick = onFix).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = Gold, modifier = Modifier.size(28.dp))
         Spacer(Modifier.width(13.dp))
         Text(title, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)

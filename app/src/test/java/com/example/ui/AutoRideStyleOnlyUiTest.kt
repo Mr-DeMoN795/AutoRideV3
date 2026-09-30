@@ -103,8 +103,8 @@ class AutoRideStyleOnlyUiTest {
         val home = ui.substringAfter("fun AutoRideHomeScreen")
             .substringBefore("private fun RoundAction")
         assertTrue(home.contains("containerColor = if (isRunning) Danger else Success"))
-        assertTrue(home.contains("Tap to Run"))
-        assertTrue(home.contains("Tap to Stop"))
+        assertTrue(home.contains("\"RUN\""))
+        assertTrue(home.contains("\"STOP\""))
         assertTrue(home.contains("الغاء الطلبات"))
     }
 
