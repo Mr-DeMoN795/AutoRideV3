@@ -573,7 +573,7 @@ fun AutoRideOptionsScreen(
     val verticalMargin = dimensionResource(R.dimen.screen_vertical_margin)
     val cardSpacing = dimensionResource(R.dimen.card_spacing)
     ResponsiveContent {
-        Column(Modifier.fillMaxSize().padding(vertical = verticalMargin).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(cardSpacing)) {
+        Column(Modifier.fillMaxSize().padding(vertical = verticalMargin).navigationBarsPadding().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(cardSpacing)) {
             ScreenHeader(t("الخيارات", "Options"), t("إعداد Auto Ride", "Configure Auto Ride"), onBack)
             SectionCard(t("الصلاحيات", "Permissions"), t("مطلوبة لعمل Auto Ride بشكل صحيح", "Required for Auto Ride to work properly.")) {
                 PermissionStatusRow(Icons.Default.Lock, t("الظهور فوق التطبيقات", "Display Over Apps"), overlayGranted, isArabic, onOverlayFix)
@@ -581,6 +581,7 @@ fun AutoRideOptionsScreen(
                 PermissionStatusRow(Icons.Default.Lock, t("إعدادات البطارية", "Battery Settings"), batteryGranted, isArabic, onBatteryFix)
                 PermissionStatusRow(Icons.Default.Notifications, t("إشعارات التطبيق", "App Notifications"), notificationsGranted, isArabic, onNotificationsFix)
             }
+            ServiceHealthCard(isArabic = isArabic, onAccessibilityFix = onAccessibilityFix, onBatteryFix = onBatteryFix)
             SettingsRow(Icons.Default.Settings, t("تحديث التطبيق", "App Update"), t("الإصدار $versionName", "Version $versionName"), null)
         }
     }

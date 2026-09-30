@@ -97,10 +97,16 @@ class ProductShellAccessibilityService : AccessibilityService() {
         handleSoundOnServiceCreated(applicationContext, currentSettings.soundOnAccept)
     }
 
-    override fun onServiceConnected() {
+    public override fun onServiceConnected() {
         super.onServiceConnected()
         clearAllTransientState()
         isServiceRunning = true
+        try {
+            ServiceHealth.recordServiceConnected(SystemClock.elapsedRealtime())
+        } catch (_: Throwable) {
+            // Fail-open
+        }
+        requestKeepAliveStart()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -112,7 +118,23 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val nowMs = SystemClock.elapsedRealtime()
+        try {
+            ServiceHealth.recordAccessibilityEvent(nowMs)
+        } catch (_: Throwable) {
+            // Fail-open
+        }
+
         val packageName = event?.packageName?.toString() ?: return
+
+        if (packageName == JEENY_PACKAGE || packageName == PETRA_PACKAGE) {
+            try {
+                ServiceHealth.recordRelevantTaxiEvent(nowMs)
+            } catch (_: Throwable) {
+                // Fail-open
+            }
+        }
+
         val settings = currentSettings
 
         when (packageName) {
@@ -1587,10 +1609,21 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        try {
+            ServiceHealth.recordServiceInterrupted(SystemClock.elapsedRealtime())
+        } catch (_: Throwable) {
+            // Fail-open
+        }
         clearAllTransientState()
     }
 
     override fun onDestroy() {
+        try {
+            ServiceHealth.recordServiceDestroyed(SystemClock.elapsedRealtime())
+        } catch (_: Throwable) {
+            // Fail-open
+        }
+        requestKeepAliveStop()
         clearAllTransientState()
         handleSoundOnServiceDestroyed()
         if (::automationPrefs.isInitialized) {
@@ -1600,6 +1633,30 @@ class ProductShellAccessibilityService : AccessibilityService() {
         isOverlayActive = false
         isServiceRunning = false
         super.onDestroy()
+    }
+
+    internal var keepAliveStarter: (Context) -> Unit = { ctx ->
+        KeepAliveService.start(ctx)
+    }
+
+    internal var keepAliveStopper: (Context) -> Unit = { ctx ->
+        KeepAliveService.stop(ctx)
+    }
+
+    internal fun requestKeepAliveStart() {
+        try {
+            keepAliveStarter(this)
+        } catch (e: Throwable) {
+            // Fail-open: Never disrupt accessibility service or automation
+        }
+    }
+
+    internal fun requestKeepAliveStop() {
+        try {
+            keepAliveStopper(this)
+        } catch (e: Throwable) {
+            // Fail-open: Exception-safe teardown
+        }
     }
 
     private fun showOverlay() {
