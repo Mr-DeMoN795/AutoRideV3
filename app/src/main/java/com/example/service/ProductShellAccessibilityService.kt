@@ -172,7 +172,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
         getSource: () -> AccessibilityNodeInfo? = { event?.source },
-        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): PetraScanResult? {
         val result = acquireAndScanPetra(
             event = event,
@@ -189,7 +190,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
             settings = settings,
             nowMs = nowMs,
             performNodeClick = performNodeClick,
-            getParent = getParent
+            getParent = getParent,
+            getRoot = getRoot,
+            getWindows = getWindows,
+            getChildren = getChildren,
+            dispatchGestureAction = dispatchGestureAction
         )
     }
 
@@ -198,7 +203,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
         settings: SettingsSnapshot,
         nowMs: Long = SystemClock.elapsedRealtime(),
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): PetraScanResult {
         if (result.blocked) {
             return result
@@ -209,9 +220,29 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         if (OrderMatcher.matches(result.order, settings)) {
-            attemptPetraAccept(result, performNodeClick, getParent, nowMs)
+            attemptPetraAccept(
+                result = result,
+                performNodeClick = performNodeClick,
+                getParent = getParent,
+                nowMs = nowMs,
+                settings = settings,
+                getRoot = getRoot,
+                getWindows = getWindows,
+                getChildren = getChildren,
+                dispatchGestureAction = dispatchGestureAction
+            )
         } else if (settings.rejectNonMatching && result.rejectNode != null) {
-            attemptPetraReject(result, performNodeClick, getParent, nowMs)
+            attemptPetraReject(
+                result = result,
+                performNodeClick = performNodeClick,
+                getParent = getParent,
+                nowMs = nowMs,
+                settings = settings,
+                getRoot = getRoot,
+                getWindows = getWindows,
+                getChildren = getChildren,
+                dispatchGestureAction = dispatchGestureAction
+            )
         }
 
         return result
@@ -221,7 +252,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
         result: PetraScanResult,
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
-        nowMs: Long = SystemClock.elapsedRealtime()
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        settings: SettingsSnapshot? = null,
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): Boolean {
         val target = result.acceptNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
@@ -272,6 +310,46 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
+        // --- FRESH RESCAN GESTURE FALLBACK ---
+        val resolvedSettings = settings ?: currentSettings
+        val fresh = freshRescanPetraForGesture(
+            settings = resolvedSettings,
+            getRoot = getRoot,
+            getWindows = getWindows,
+            getChildren = getChildren,
+            getParent = getParent
+        ) ?: return false
+
+        if (fresh.blocked) return false
+        if (!OrderMatcher.canEvaluate(fresh.order, resolvedSettings)) return false
+        if (!OrderMatcher.matches(fresh.order, resolvedSettings)) return false
+        if (buildPetraOrderFingerprint(result.order) != buildPetraOrderFingerprint(fresh.order)) return false
+
+        val freshAccept = fresh.acceptNode ?: return false
+        if (freshAccept.packageName?.toString() != PETRA_PACKAGE) return false
+        if (!freshAccept.isVisibleToUser || !freshAccept.isEnabled) return false
+        if (!isPetraAcceptNode(freshAccept)) return false
+
+        val freshContainer = fresh.orderContainer
+        if (freshContainer.packageName?.toString() != PETRA_PACKAGE) return false
+        if (freshContainer.viewIdResourceName != ID_PETRA_ACCEPT_REJECT_LAYOUT) return false
+        if (!isDescendantOf(freshAccept, freshContainer, getParent)) return false
+
+        val freshBounds = Rect()
+        freshAccept.getBoundsInScreen(freshBounds)
+        if (freshBounds.width() <= 0 || freshBounds.height() <= 0) return false
+
+        val gesture = createTapGesture(
+            freshBounds.centerX().toFloat(),
+            freshBounds.centerY().toFloat(),
+            50L
+        )
+        if (dispatchGestureAction(gesture)) {
+            lastPetraActionKey = actionKey
+            lastPetraActionAtMs = nowMs
+            return true
+        }
+
         return false
     }
 
@@ -279,7 +357,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
         result: PetraScanResult,
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
-        nowMs: Long = SystemClock.elapsedRealtime()
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        settings: SettingsSnapshot? = null,
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): Boolean {
         val target = result.rejectNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
@@ -321,7 +406,106 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
+        // --- FRESH RESCAN GESTURE FALLBACK ---
+        val resolvedSettings = settings ?: currentSettings
+        val fresh = freshRescanPetraForGesture(
+            settings = resolvedSettings,
+            getRoot = getRoot,
+            getWindows = getWindows,
+            getChildren = getChildren,
+            getParent = getParent
+        ) ?: return false
+
+        if (fresh.blocked) return false
+        if (!OrderMatcher.canEvaluate(fresh.order, resolvedSettings)) return false
+        if (OrderMatcher.matches(fresh.order, resolvedSettings)) return false
+        if (!resolvedSettings.rejectNonMatching) return false
+        if (buildPetraOrderFingerprint(result.order) != buildPetraOrderFingerprint(fresh.order)) return false
+
+        val freshReject = fresh.rejectNode ?: return false
+        if (freshReject.packageName?.toString() != PETRA_PACKAGE) return false
+        if (!freshReject.isVisibleToUser || !freshReject.isEnabled) return false
+        if (!isPetraRejectNode(freshReject)) return false
+
+        val freshBounds = Rect()
+        freshReject.getBoundsInScreen(freshBounds)
+        if (freshBounds.width() <= 0 || freshBounds.height() <= 0) return false
+
+        val gesture = createTapGesture(
+            freshBounds.centerX().toFloat(),
+            freshBounds.centerY().toFloat(),
+            50L
+        )
+        if (dispatchGestureAction(gesture)) {
+            lastPetraActionKey = actionKey
+            lastPetraActionAtMs = nowMs
+            return true
+        }
+
         return false
+    }
+
+    internal fun freshRescanPetraForGesture(
+        settings: SettingsSnapshot,
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+    ): PetraScanResult? {
+        if (settings.providerMode == ProviderMode.JEENY) return null
+
+        val hasBlockedLocations = settings.blockedLocations.any { it.isNotBlank() }
+
+        // 1. rootInActiveWindow
+        val activeRoot = getRoot()
+        if (activeRoot != null && activeRoot.packageName?.toString() == PETRA_PACKAGE) {
+            val rootResult = scanPetra(
+                root = activeRoot,
+                settings = settings,
+                maxNodes = MAX_PETRA_VISITED_NODES,
+                getChildren = getChildren,
+                getParent = getParent,
+                isSourceScan = false
+            )
+            if (rootResult != null) {
+                if (!hasBlockedLocations || rootResult.blocked || rootResult.scanComplete) {
+                    return rootResult
+                }
+            }
+        }
+
+        // 2. AccessibilityWindowInfo fallback
+        val windowsList = getWindows()
+        if (!windowsList.isNullOrEmpty()) {
+            var fallbackWindowsInspected = 0
+            for (window in windowsList) {
+                if (!window.isActive && !window.isFocused) continue
+                if (fallbackWindowsInspected >= MAX_PETRA_FALLBACK_WINDOWS) break
+                fallbackWindowsInspected++
+
+                val windowRoot = window.root ?: continue
+                if (windowRoot.packageName?.toString() == PETRA_PACKAGE && windowRoot != activeRoot) {
+                    val fallbackResult = scanPetra(
+                        root = windowRoot,
+                        settings = settings,
+                        maxNodes = MAX_PETRA_VISITED_NODES,
+                        getChildren = getChildren,
+                        getParent = getParent,
+                        isSourceScan = false
+                    )
+                    if (fallbackResult != null) {
+                        if (!hasBlockedLocations || fallbackResult.blocked || fallbackResult.scanComplete) {
+                            return fallbackResult
+                        }
+                    }
+                    break
+                }
+            }
+        }
+
+        return null
     }
 
     internal fun acquireAndScanPetra(

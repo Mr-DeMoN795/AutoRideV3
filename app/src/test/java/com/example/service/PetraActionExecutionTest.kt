@@ -1,5 +1,8 @@
 package com.example.service
 
+import android.accessibilityservice.GestureDescription
+import android.graphics.Rect
+import android.graphics.RectF
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.automation.OrderMatcher
 import com.example.automation.OrderSnapshot
@@ -55,7 +58,8 @@ class PetraActionExecutionTest {
         pkg: String = ProductShellAccessibilityService.PETRA_PACKAGE,
         enabled: Boolean = true,
         visible: Boolean = true,
-        clickable: Boolean = false
+        clickable: Boolean = false,
+        bounds: Rect? = null
     ): AccessibilityNodeInfo {
         return AccessibilityNodeInfo.obtain().apply {
             packageName = pkg
@@ -65,6 +69,7 @@ class PetraActionExecutionTest {
             isEnabled = enabled
             isVisibleToUser = visible
             isClickable = clickable
+            bounds?.let { setBoundsInScreen(it) }
         }
     }
 
@@ -91,7 +96,9 @@ class PetraActionExecutionTest {
         rejectPkg: String = ProductShellAccessibilityService.PETRA_PACKAGE,
         rejectEnabled: Boolean = true,
         rejectVisible: Boolean = true,
-        acceptOutsideContainer: Boolean = false
+        acceptOutsideContainer: Boolean = false,
+        acceptBounds: Rect? = null,
+        rejectBounds: Rect? = null
     ): PetraHierarchy {
         val rootPkg = ProductShellAccessibilityService.PETRA_PACKAGE
         val root = createNode(pkg = rootPkg)
@@ -105,7 +112,8 @@ class PetraActionExecutionTest {
                 text = "Accept",
                 pkg = acceptPkg,
                 enabled = acceptEnabled,
-                visible = acceptVisible
+                visible = acceptVisible,
+                bounds = acceptBounds
             )
         } else null
 
@@ -115,7 +123,8 @@ class PetraActionExecutionTest {
                 text = "Reject",
                 pkg = rejectPkg,
                 enabled = rejectEnabled,
-                visible = rejectVisible
+                visible = rejectVisible,
+                bounds = rejectBounds
             )
         } else null
 
@@ -1254,5 +1263,546 @@ class PetraActionExecutionTest {
         )
         assertTrue("Action must be allowed after reset", retryResult)
         assertEquals(2, clicked.size)
+    }
+
+    @Test
+    fun `29 Accept direct and ancestor fail yields fresh same-order Accept gesture attempted once`() {
+        val originalHierarchy = buildPetraHierarchy(acceptBounds = Rect(100, 700, 400, 800))
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(acceptBounds = Rect(100, 700, 400, 800))
+        val settings = createSettings()
+        var gestureDispatchedCount = 0
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = {
+                gestureDispatchedCount++
+                true
+            }
+        )
+
+        assertTrue("Gesture fallback should succeed", result)
+        assertEquals("Gesture should be dispatched once", 1, gestureDispatchedCount)
+        assertEquals("lastPetraActionAtMs must record timestamp", 1000L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `30 gesture uses fresh bounds, not original stale bounds`() {
+        val originalHierarchy = buildPetraHierarchy(acceptBounds = Rect(10, 20, 30, 40))
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(acceptBounds = Rect(200, 400, 600, 800))
+        val settings = createSettings()
+        var dispatchedGesture: GestureDescription? = null
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = {
+                dispatchedGesture = it
+                true
+            }
+        )
+
+        assertTrue(result)
+        assertNotNull(dispatchedGesture)
+        val boundsF = RectF()
+        dispatchedGesture!!.getStroke(0).path.computeBounds(boundsF, true)
+        assertEquals(400f, boundsF.centerX(), 0.1f)
+        assertEquals(600f, boundsF.centerY(), 0.1f)
+        assertEquals(50L, dispatchedGesture!!.getStroke(0).duration)
+    }
+
+    @Test
+    fun `31 fresh fingerprint differs yields no gesture`() {
+        val originalHierarchy = buildPetraHierarchy(priceText = "3.50", etaText = "5 min")
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(priceMinorUnits = 350, etaMinutes = 5),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(priceText = "5.00", etaText = "5 min", acceptBounds = Rect(100, 700, 400, 800))
+        val settings = createSettings()
+        var gestureDispatched = false
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = {
+                gestureDispatched = true
+                true
+            }
+        )
+
+        assertFalse("Fingerprint difference must prevent gesture", result)
+        assertFalse(gestureDispatched)
+    }
+
+    @Test
+    fun `32 fresh order blocked yields no gesture`() {
+        val originalHierarchy = buildPetraHierarchy(pickupText = "7th Circle", destinationText = "Abdali Mall")
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(pickupText = "Airport Road", destinationText = "Abdali Mall", acceptBounds = Rect(100, 700, 400, 800))
+        val settings = createSettings(blockedLocations = setOf("Airport"))
+        var gestureDispatched = false
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = {
+                gestureDispatched = true
+                true
+            }
+        )
+
+        assertFalse("Fresh blocked order must prevent gesture", result)
+        assertFalse(gestureDispatched)
+    }
+
+    @Test
+    fun `33 fresh order becomes nonmatching yields no Accept gesture`() {
+        val originalHierarchy = buildPetraHierarchy(etaText = "5 min")
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(etaMinutes = 5),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(etaText = "15 min", acceptBounds = Rect(100, 700, 400, 800))
+        val settings = createSettings(maxEta = 10)
+        var gestureDispatched = false
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = {
+                gestureDispatched = true
+                true
+            }
+        )
+
+        assertFalse("Nonmatching fresh order must prevent Accept gesture", result)
+        assertFalse(gestureDispatched)
+    }
+
+    @Test
+    fun `34 fresh Accept missing or invalid yields no gesture`() {
+        val originalHierarchy = buildPetraHierarchy()
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+        val settings = createSettings()
+
+        // Case A: Fresh Accept missing
+        val freshNoAccept = buildPetraHierarchy(includeAccept = false)
+        var gestureDispatchedA = false
+        val resultA = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshNoAccept.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshNoAccept.root },
+            getChildren = { freshNoAccept.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatchedA = true; true }
+        )
+        assertFalse("Missing fresh accept must prevent gesture", resultA)
+        assertFalse(gestureDispatchedA)
+
+        // Case B: Fresh Accept disabled
+        val freshDisabledAccept = buildPetraHierarchy(acceptEnabled = false, acceptBounds = Rect(100, 700, 400, 800))
+        var gestureDispatchedB = false
+        val resultB = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshDisabledAccept.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshDisabledAccept.root },
+            getChildren = { freshDisabledAccept.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatchedB = true; true }
+        )
+        assertFalse("Disabled fresh accept must prevent gesture", resultB)
+        assertFalse(gestureDispatchedB)
+
+        // Case C: Fresh Accept invisible
+        val freshInvisibleAccept = buildPetraHierarchy(acceptVisible = false, acceptBounds = Rect(100, 700, 400, 800))
+        var gestureDispatchedC = false
+        val resultC = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshInvisibleAccept.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshInvisibleAccept.root },
+            getChildren = { freshInvisibleAccept.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatchedC = true; true }
+        )
+        assertFalse("Invisible fresh accept must prevent gesture", resultC)
+        assertFalse(gestureDispatchedC)
+    }
+
+    @Test
+    fun `35 invalid or empty fresh bounds yields no gesture`() {
+        val originalHierarchy = buildPetraHierarchy()
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(acceptBounds = Rect(0, 0, 0, 0))
+        val settings = createSettings()
+        var gestureDispatched = false
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatched = true; true }
+        )
+
+        assertFalse("Empty bounds must prevent gesture", result)
+        assertFalse(gestureDispatched)
+    }
+
+    @Test
+    fun `36 Reject direct and ancestor fail yields fresh same-order nonmatching Reject gesture attempted`() {
+        val originalHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = Rect(500, 700, 800, 800))
+        val originalOrder = createStandardOrder(etaMinutes = 15)
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = originalOrder,
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = Rect(500, 700, 800, 800))
+        val settings = createSettings(rejectNonMatching = true, maxEta = 10)
+        var gestureDispatched = false
+
+        val result = service.attemptPetraReject(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatched = true; true }
+        )
+
+        assertTrue("Reject gesture fallback should succeed", result)
+        assertTrue(gestureDispatched)
+        assertEquals("Duplicate timestamp updated on gesture success", 1000L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `37 fresh Reject order becomes matching yields no gesture`() {
+        val originalHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = Rect(500, 700, 800, 800))
+        val originalOrder = createStandardOrder(etaMinutes = 15)
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = originalOrder,
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(etaText = "5 min", rejectBounds = Rect(500, 700, 800, 800))
+        val settings = createSettings(rejectNonMatching = true, maxEta = 10)
+        var gestureDispatched = false
+
+        val result = service.attemptPetraReject(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatched = true; true }
+        )
+
+        assertFalse("Matching fresh order must prevent Reject gesture", result)
+        assertFalse(gestureDispatched)
+    }
+
+    @Test
+    fun `38 Reject toggle OFF during fresh validation yields no gesture`() {
+        val originalHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = Rect(500, 700, 800, 800))
+        val originalOrder = createStandardOrder(etaMinutes = 15)
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = originalOrder,
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+
+        val freshHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = Rect(500, 700, 800, 800))
+        val settings = createSettings(rejectNonMatching = false, maxEta = 10)
+        var gestureDispatched = false
+
+        val result = service.attemptPetraReject(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatched = true; true }
+        )
+
+        assertFalse("Reject toggle OFF must prevent Reject gesture", result)
+        assertFalse(gestureDispatched)
+    }
+
+    @Test
+    fun `39 fresh Reject missing or invalid yields no gesture`() {
+        val originalHierarchy = buildPetraHierarchy(etaText = "15 min", rejectBounds = Rect(500, 700, 800, 800))
+        val originalOrder = createStandardOrder(etaMinutes = 15)
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = originalOrder,
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+        val settings = createSettings(rejectNonMatching = true, maxEta = 10)
+
+        // Case A: Missing reject
+        val freshNoReject = buildPetraHierarchy(etaText = "15 min", includeReject = false)
+        var gestureDispatchedA = false
+        val resultA = service.attemptPetraReject(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshNoReject.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshNoReject.root },
+            getChildren = { freshNoReject.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatchedA = true; true }
+        )
+        assertFalse("Missing fresh reject must prevent gesture", resultA)
+        assertFalse(gestureDispatchedA)
+
+        // Case B: Disabled reject
+        val freshDisabledReject = buildPetraHierarchy(etaText = "15 min", rejectEnabled = false, rejectBounds = Rect(500, 700, 800, 800))
+        var gestureDispatchedB = false
+        val resultB = service.attemptPetraReject(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshDisabledReject.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshDisabledReject.root },
+            getChildren = { freshDisabledReject.children[it] ?: emptyList() },
+            dispatchGestureAction = { gestureDispatchedB = true; true }
+        )
+        assertFalse("Disabled fresh reject must prevent gesture", resultB)
+        assertFalse(gestureDispatchedB)
+    }
+
+    @Test
+    fun `40 gesture success updates duplicate guard`() {
+        val originalHierarchy = buildPetraHierarchy(acceptBounds = Rect(100, 700, 400, 800))
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+        val freshHierarchy = buildPetraHierarchy(acceptBounds = Rect(100, 700, 400, 800))
+        val settings = createSettings()
+
+        val firstResult = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { true }
+        )
+        assertTrue(firstResult)
+        assertNotNull(service.lastPetraActionKey)
+        assertEquals(1000L, service.lastPetraActionAtMs)
+
+        var secondDispatched = false
+        val secondResult = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1500L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { secondDispatched = true; true }
+        )
+        assertFalse("Duplicate action within 750ms must be suppressed", secondResult)
+        assertFalse("No gesture on duplicate action", secondDispatched)
+        assertEquals(1000L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `41 gesture failure does NOT update duplicate guard`() {
+        val originalHierarchy = buildPetraHierarchy(acceptBounds = Rect(100, 700, 400, 800))
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+        val freshHierarchy = buildPetraHierarchy(acceptBounds = Rect(100, 700, 400, 800))
+        val settings = createSettings()
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { false },
+            getParent = { originalHierarchy.parents[it] ?: freshHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshHierarchy.root },
+            getChildren = { freshHierarchy.children[it] ?: emptyList() },
+            dispatchGestureAction = { false }
+        )
+
+        assertFalse(result)
+        assertNull("Failed gesture must not set lastPetraActionKey", service.lastPetraActionKey)
+        assertEquals("Failed gesture must not update lastPetraActionAtMs", 0L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `42 direct click success causes NO fresh scan`() {
+        val originalHierarchy = buildPetraHierarchy(acceptBounds = Rect(100, 700, 400, 800))
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = originalHierarchy.acceptNode,
+            rejectNode = originalHierarchy.rejectNode,
+            orderContainer = originalHierarchy.container
+        )
+        val settings = createSettings()
+        var freshScanCalled = false
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { true },
+            getParent = { originalHierarchy.parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshScanCalled = true; null }
+        )
+
+        assertTrue(result)
+        assertFalse("Direct click success must cause ZERO fresh scan", freshScanCalled)
+    }
+
+    @Test
+    fun `43 ancestor success causes NO fresh scan`() {
+        val root = createNode()
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val clickableParent = createNode(clickable = true)
+        val acceptButton = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_BUTTON,
+            text = "Accept",
+            clickable = false
+        )
+        val parents = mapOf(
+            acceptButton to clickableParent,
+            clickableParent to container,
+            container to root
+        )
+
+        val originalScanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = acceptButton,
+            rejectNode = null,
+            orderContainer = container
+        )
+        val settings = createSettings()
+        var freshScanCalled = false
+
+        val result = service.attemptPetraAccept(
+            result = originalScanResult,
+            performNodeClick = { node ->
+                if (node == acceptButton) false else true
+            },
+            getParent = { parents[it] },
+            nowMs = 1000L,
+            settings = settings,
+            getRoot = { freshScanCalled = true; null }
+        )
+
+        assertTrue(result)
+        assertFalse("Ancestor success must cause ZERO fresh scan", freshScanCalled)
     }
 }
