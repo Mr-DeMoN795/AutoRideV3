@@ -182,6 +182,20 @@ class ProductShellAccessibilityService : AccessibilityService() {
             getSource = getSource
         ) ?: return null
 
+        return processPetraScanResult(
+            result = result,
+            settings = settings,
+            performNodeClick = performNodeClick,
+            getParent = getParent
+        )
+    }
+
+    internal fun processPetraScanResult(
+        result: PetraScanResult,
+        settings: SettingsSnapshot,
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+    ): PetraScanResult {
         if (result.blocked) {
             return result
         }

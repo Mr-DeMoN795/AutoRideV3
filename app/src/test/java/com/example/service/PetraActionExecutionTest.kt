@@ -12,6 +12,7 @@ import com.example.automation.TimeCondition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -217,18 +218,27 @@ class PetraActionExecutionTest {
         )
         val clicked = mutableListOf<AccessibilityNodeInfo>()
 
-        val result = service.handlePetraEventCycle(
-            event = null,
-            settings = settings,
-            getRoot = { hierarchy.root },
-            getChildren = { hierarchy.children[it] ?: emptyList() },
-            getParent = { hierarchy.parents[it] },
-            performNodeClick = { clicked.add(it); true }
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(priceMinorUnits = null, etaMinutes = 5),
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container,
+            scanComplete = true
         )
 
-        // Order cannot be evaluated with required price condition missing
-        val unevaluableOrder = createStandardOrder(priceMinorUnits = null)
-        assertFalse(OrderMatcher.canEvaluate(unevaluableOrder, settings))
+        // Verify: OrderMatcher.canEvaluate(result.order, settings) == false
+        assertFalse(OrderMatcher.canEvaluate(scanResult.order, settings))
+
+        val decisionResult = service.processPetraScanResult(
+            result = scanResult,
+            settings = settings,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] }
+        )
+
+        assertEquals(scanResult, decisionResult)
+        assertSame(scanResult, decisionResult)
         assertTrue("No click should occur on unevaluable order", clicked.isEmpty())
     }
 
