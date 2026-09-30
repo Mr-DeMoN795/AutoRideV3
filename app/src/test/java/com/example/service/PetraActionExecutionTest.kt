@@ -12,6 +12,7 @@ import com.example.automation.TimeCondition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,7 +54,8 @@ class PetraActionExecutionTest {
         desc: String? = null,
         pkg: String = ProductShellAccessibilityService.PETRA_PACKAGE,
         enabled: Boolean = true,
-        visible: Boolean = true
+        visible: Boolean = true,
+        clickable: Boolean = false
     ): AccessibilityNodeInfo {
         return AccessibilityNodeInfo.obtain().apply {
             packageName = pkg
@@ -62,6 +64,7 @@ class PetraActionExecutionTest {
             desc?.let { contentDescription = it }
             isEnabled = enabled
             isVisibleToUser = visible
+            isClickable = clickable
         }
     }
 
@@ -622,5 +625,634 @@ class PetraActionExecutionTest {
         )
         assertFalse("attemptPetraReject must reject disabled reject node", rejectedB)
         assertTrue(directClickedB.isEmpty())
+    }
+
+    @Test
+    fun `14 Accept direct fails yields clickable ancestor succeeds`() {
+        val root = createNode()
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val clickableParent = createNode(clickable = true)
+        val acceptButton = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_BUTTON,
+            text = "Accept",
+            clickable = false
+        )
+
+        val parents = mapOf(
+            acceptButton to clickableParent,
+            clickableParent to container,
+            container to root
+        )
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = acceptButton,
+            rejectNode = null,
+            orderContainer = container
+        )
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val result = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == acceptButton) false else { clicked.add(node); true }
+            },
+            getParent = { parents[it] }
+        )
+
+        assertTrue("attemptPetraAccept should succeed via clickable ancestor", result)
+        assertEquals(1, clicked.size)
+        assertEquals(clickableParent, clicked.first())
+        assertNotNull(service.lastPetraActionKey)
+    }
+
+    @Test
+    fun `15 Accept ancestor search max 6`() {
+        val root = createNode()
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val acceptButton = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_BUTTON, text = "Accept")
+
+        // Case A: 6th ancestor is clickable -> succeeds
+        val a1 = createNode(clickable = false)
+        val a2 = createNode(clickable = false)
+        val a3 = createNode(clickable = false)
+        val a4 = createNode(clickable = false)
+        val a5 = createNode(clickable = false)
+        val a6 = createNode(clickable = true)
+
+        val parentsA = mapOf(
+            acceptButton to a1,
+            a1 to a2,
+            a2 to a3,
+            a3 to a4,
+            a4 to a5,
+            a5 to a6,
+            a6 to container,
+            container to root
+        )
+
+        val scanResultA = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = acceptButton,
+            rejectNode = null,
+            orderContainer = container
+        )
+
+        val clickedA = mutableListOf<AccessibilityNodeInfo>()
+        val resultA = service.attemptPetraAccept(
+            result = scanResultA,
+            performNodeClick = { node ->
+                if (node == acceptButton) false else { clickedA.add(node); true }
+            },
+            getParent = { parentsA[it] }
+        )
+        assertTrue("6th ancestor should be reached and clicked", resultA)
+        assertEquals(1, clickedA.size)
+        assertEquals(a6, clickedA.first())
+
+        // Case B: 7th ancestor is clickable -> search stops at 6, fails
+        service.clearAllTransientState()
+        val a7 = createNode(clickable = true)
+        val a6NonClickable = createNode(clickable = false)
+        val parentsB = mapOf(
+            acceptButton to a1,
+            a1 to a2,
+            a2 to a3,
+            a3 to a4,
+            a4 to a5,
+            a5 to a6NonClickable,
+            a6NonClickable to a7,
+            a7 to container,
+            container to root
+        )
+        val clickedB = mutableListOf<AccessibilityNodeInfo>()
+        val resultB = service.attemptPetraAccept(
+            result = scanResultA,
+            performNodeClick = { node ->
+                if (node == acceptButton) false else { clickedB.add(node); true }
+            },
+            getParent = { parentsB[it] }
+        )
+        assertFalse("7th ancestor should NOT be clicked as max search depth is 6", resultB)
+        assertTrue(clickedB.isEmpty())
+    }
+
+    @Test
+    fun `16 Accept never clicks orderContainer`() {
+        val root = createNode()
+        val container = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT,
+            clickable = true
+        )
+        val acceptButton = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_BUTTON,
+            text = "Accept"
+        )
+        val parents = mapOf(
+            acceptButton to container,
+            container to root
+        )
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = acceptButton,
+            rejectNode = null,
+            orderContainer = container
+        )
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val result = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == acceptButton) false else { clicked.add(node); true }
+            },
+            getParent = { parents[it] }
+        )
+
+        assertFalse("Accept must never click orderContainer itself", result)
+        assertTrue(clicked.isEmpty())
+    }
+
+    @Test
+    fun `17 Accept cannot escape orderContainer`() {
+        val root = createNode(clickable = true)
+        val outsideNode = createNode(clickable = true)
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val acceptButton = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_BUTTON,
+            text = "Accept"
+        )
+
+        val parents = mapOf(
+            acceptButton to container,
+            container to outsideNode,
+            outsideNode to root
+        )
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = acceptButton,
+            rejectNode = null,
+            orderContainer = container
+        )
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val result = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == acceptButton) false else { clicked.add(node); true }
+            },
+            getParent = { parents[it] }
+        )
+
+        assertFalse("Accept cannot escape orderContainer", result)
+        assertTrue(clicked.isEmpty())
+    }
+
+    @Test
+    fun `18 Reject direct fails yields clickable ancestor succeeds`() {
+        val root = createNode()
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val clickableParent = createNode(clickable = true)
+        val rejectButton = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_REJECT_BUTTON,
+            text = "Reject"
+        )
+
+        val parents = mapOf(
+            rejectButton to clickableParent,
+            clickableParent to root,
+            container to root
+        )
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = null,
+            rejectNode = rejectButton,
+            orderContainer = container
+        )
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val result = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == rejectButton) false else { clicked.add(node); true }
+            },
+            getParent = { parents[it] }
+        )
+
+        assertTrue("attemptPetraReject should succeed via clickable ancestor", result)
+        assertEquals(1, clicked.size)
+        assertEquals(clickableParent, clicked.first())
+        assertNotNull(service.lastPetraActionKey)
+    }
+
+    @Test
+    fun `19 Reject ancestor may be outside orderContainer`() {
+        val root = createNode()
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val outsideAncestor = createNode(clickable = true)
+        val rejectButton = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_REJECT_BUTTON,
+            text = "Reject"
+        )
+
+        val parents = mapOf(
+            rejectButton to outsideAncestor,
+            outsideAncestor to root,
+            container to root
+        )
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = null,
+            rejectNode = rejectButton,
+            orderContainer = container
+        )
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val result = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == rejectButton) false else { clicked.add(node); true }
+            },
+            getParent = { parents[it] }
+        )
+
+        assertTrue("Reject ancestor outside orderContainer is allowed", result)
+        assertEquals(1, clicked.size)
+        assertEquals(outsideAncestor, clicked.first())
+    }
+
+    @Test
+    fun `20 Reject ancestor search max 6`() {
+        val root = createNode()
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val rejectButton = createNode(id = ProductShellAccessibilityService.ID_PETRA_REJECT_BUTTON, text = "Reject")
+
+        val r1 = createNode(clickable = false)
+        val r2 = createNode(clickable = false)
+        val r3 = createNode(clickable = false)
+        val r4 = createNode(clickable = false)
+        val r5 = createNode(clickable = false)
+        val r6 = createNode(clickable = true)
+
+        val parentsA = mapOf(
+            rejectButton to r1,
+            r1 to r2,
+            r2 to r3,
+            r3 to r4,
+            r4 to r5,
+            r5 to r6,
+            r6 to root,
+            container to root
+        )
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = null,
+            rejectNode = rejectButton,
+            orderContainer = container
+        )
+
+        val clickedA = mutableListOf<AccessibilityNodeInfo>()
+        val resultA = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == rejectButton) false else { clickedA.add(node); true }
+            },
+            getParent = { parentsA[it] }
+        )
+        assertTrue("6th reject ancestor should be reached and clicked", resultA)
+        assertEquals(1, clickedA.size)
+        assertEquals(r6, clickedA.first())
+
+        service.clearAllTransientState()
+        val r7 = createNode(clickable = true)
+        val r6NonClickable = createNode(clickable = false)
+        val parentsB = mapOf(
+            rejectButton to r1,
+            r1 to r2,
+            r2 to r3,
+            r3 to r4,
+            r4 to r5,
+            r5 to r6NonClickable,
+            r6NonClickable to r7,
+            r7 to root,
+            container to root
+        )
+        val clickedB = mutableListOf<AccessibilityNodeInfo>()
+        val resultB = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == rejectButton) false else { clickedB.add(node); true }
+            },
+            getParent = { parentsB[it] }
+        )
+        assertFalse("7th reject ancestor should NOT be clicked", resultB)
+        assertTrue(clickedB.isEmpty())
+    }
+
+    @Test
+    fun `21 package change stops ancestor climb`() {
+        val root = createNode()
+        val container = createNode(id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT)
+        val rejectButton = createNode(id = ProductShellAccessibilityService.ID_PETRA_REJECT_BUTTON, text = "Reject")
+
+        val p1 = createNode(pkg = ProductShellAccessibilityService.PETRA_PACKAGE, clickable = false)
+        val p2Foreign = createNode(pkg = "com.other.foreign.app", clickable = false)
+        val p3 = createNode(pkg = ProductShellAccessibilityService.PETRA_PACKAGE, clickable = true)
+
+        val parents = mapOf(
+            rejectButton to p1,
+            p1 to p2Foreign,
+            p2Foreign to p3,
+            p3 to root,
+            container to root
+        )
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = null,
+            rejectNode = rejectButton,
+            orderContainer = container
+        )
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val result = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { node ->
+                if (node == rejectButton) false else { clicked.add(node); true }
+            },
+            getParent = { parents[it] }
+        )
+
+        assertFalse("Package change must stop ancestor climb", result)
+        assertTrue(clicked.isEmpty())
+    }
+
+    @Test
+    fun `22 same Accept within less than 750ms yields second suppressed`() {
+        val hierarchy = buildPetraHierarchy()
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container
+        )
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+
+        val firstResult = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1000L
+        )
+        assertTrue("First accept should succeed", firstResult)
+        assertEquals(1, clicked.size)
+        assertEquals(1000L, service.lastPetraActionAtMs)
+
+        val secondResult = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1500L
+        )
+        assertFalse("Duplicate accept within 750ms must be suppressed", secondResult)
+        assertEquals("No new click should occur", 1, clicked.size)
+        assertEquals("Timestamp must remain from original success", 1000L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `23 same Reject within less than 750ms yields second suppressed`() {
+        val hierarchy = buildPetraHierarchy()
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container
+        )
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+
+        val firstResult = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1000L
+        )
+        assertTrue("First reject should succeed", firstResult)
+        assertEquals(1, clicked.size)
+        assertEquals(1000L, service.lastPetraActionAtMs)
+
+        val secondResult = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1749L
+        )
+        assertFalse("Duplicate reject within 750ms must be suppressed", secondResult)
+        assertEquals("No new click should occur", 1, clicked.size)
+        assertEquals("Timestamp must remain from original success", 1000L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `24 same action at greater or equal 750ms yields allowed`() {
+        val hierarchy = buildPetraHierarchy()
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container
+        )
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+
+        val firstResult = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1000L
+        )
+        assertTrue(firstResult)
+        assertEquals(1, clicked.size)
+
+        val secondResult = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1750L
+        )
+        assertTrue("Action at >= 750ms must be allowed", secondResult)
+        assertEquals(2, clicked.size)
+        assertEquals(1750L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `25 failed click yields duplicate state NOT recorded`() {
+        val hierarchy = buildPetraHierarchy()
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container
+        )
+
+        val result = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { false },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1000L
+        )
+
+        assertFalse(result)
+        assertNull("Failed click must not set lastPetraActionKey", service.lastPetraActionKey)
+        assertEquals("Failed click must not update lastPetraActionAtMs", 0L, service.lastPetraActionAtMs)
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val retryResult = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1010L
+        )
+        assertTrue(retryResult)
+        assertEquals(1, clicked.size)
+    }
+
+    @Test
+    fun `26 different Petra order inside 750ms yields allowed`() {
+        val hierarchy = buildPetraHierarchy()
+        val orderA = createStandardOrder(priceMinorUnits = 350, etaMinutes = 5)
+        val orderB = createStandardOrder(priceMinorUnits = 500, etaMinutes = 8)
+
+        val scanResultA = ProductShellAccessibilityService.PetraScanResult(
+            order = orderA,
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container
+        )
+        val scanResultB = ProductShellAccessibilityService.PetraScanResult(
+            order = orderB,
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container
+        )
+
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        val resultA = service.attemptPetraAccept(
+            result = scanResultA,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1000L
+        )
+        assertTrue(resultA)
+        assertEquals(1, clicked.size)
+
+        val resultB = service.attemptPetraAccept(
+            result = scanResultB,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1200L
+        )
+        assertTrue("Different order within 750ms must be allowed", resultB)
+        assertEquals(2, clicked.size)
+        assertEquals(1200L, service.lastPetraActionAtMs)
+    }
+
+    @Test
+    fun `27 ACCEPT and REJECT keys are distinct`() {
+        val hierarchy = buildPetraHierarchy()
+        val order = createStandardOrder()
+        val acceptNode = hierarchy.acceptNode!!
+        val rejectNode = hierarchy.rejectNode!!
+
+        val acceptKey = ProductShellAccessibilityService.buildPetraActionKey(
+            ProductShellAccessibilityService.ACTION_TYPE_ACCEPT,
+            order,
+            acceptNode
+        )
+        val rejectKey = ProductShellAccessibilityService.buildPetraActionKey(
+            ProductShellAccessibilityService.ACTION_TYPE_REJECT,
+            order,
+            rejectNode
+        )
+
+        assertTrue("Accept key must start with ACCEPT", acceptKey.startsWith("ACCEPT|"))
+        assertTrue("Reject key must start with REJECT", rejectKey.startsWith("REJECT|"))
+        assertFalse("ACCEPT and REJECT keys must be distinct", acceptKey == rejectKey)
+
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = order,
+            blockedMatch = null,
+            acceptNode = acceptNode,
+            rejectNode = rejectNode,
+            orderContainer = hierarchy.container
+        )
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+        service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1000L
+        )
+        assertEquals(1, clicked.size)
+
+        val rejectResult = service.attemptPetraReject(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1200L
+        )
+        assertTrue("Reject should not be suppressed by prior Accept", rejectResult)
+        assertEquals(2, clicked.size)
+    }
+
+    @Test
+    fun `28 service reset or destroy clears Petra duplicate state`() {
+        val hierarchy = buildPetraHierarchy()
+        val scanResult = ProductShellAccessibilityService.PetraScanResult(
+            order = createStandardOrder(),
+            blockedMatch = null,
+            acceptNode = hierarchy.acceptNode,
+            rejectNode = hierarchy.rejectNode,
+            orderContainer = hierarchy.container
+        )
+        val clicked = mutableListOf<AccessibilityNodeInfo>()
+
+        service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1000L
+        )
+        assertNotNull(service.lastPetraActionKey)
+        assertEquals(1000L, service.lastPetraActionAtMs)
+
+        service.onDestroy()
+
+        assertNull("onDestroy must clear lastPetraActionKey", service.lastPetraActionKey)
+        assertEquals("onDestroy must clear lastPetraActionAtMs", 0L, service.lastPetraActionAtMs)
+
+        val retryResult = service.attemptPetraAccept(
+            result = scanResult,
+            performNodeClick = { clicked.add(it); true },
+            getParent = { hierarchy.parents[it] },
+            nowMs = 1200L
+        )
+        assertTrue("Action must be allowed after reset", retryResult)
+        assertEquals(2, clicked.size)
     }
 }

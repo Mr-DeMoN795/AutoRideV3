@@ -82,6 +82,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         activeBlockedConfiguredText = null
         lastJeenyActionKey = null
         lastJeenyActionAtMs = 0L
+        lastPetraActionKey = null
+        lastPetraActionAtMs = 0L
         cancelPostAcceptCallbacks()
     }
 
@@ -185,6 +187,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         return processPetraScanResult(
             result = result,
             settings = settings,
+            nowMs = nowMs,
             performNodeClick = performNodeClick,
             getParent = getParent
         )
@@ -193,6 +196,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal fun processPetraScanResult(
         result: PetraScanResult,
         settings: SettingsSnapshot,
+        nowMs: Long = SystemClock.elapsedRealtime(),
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
     ): PetraScanResult {
@@ -205,9 +209,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         if (OrderMatcher.matches(result.order, settings)) {
-            attemptPetraAccept(result, performNodeClick, getParent)
+            attemptPetraAccept(result, performNodeClick, getParent, nowMs)
         } else if (settings.rejectNonMatching && result.rejectNode != null) {
-            attemptPetraReject(result, performNodeClick)
+            attemptPetraReject(result, performNodeClick, getParent, nowMs)
         }
 
         return result
@@ -216,7 +220,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal fun attemptPetraAccept(
         result: PetraScanResult,
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        nowMs: Long = SystemClock.elapsedRealtime()
     ): Boolean {
         val target = result.acceptNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
@@ -229,12 +234,52 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (container.viewIdResourceName != ID_PETRA_ACCEPT_REJECT_LAYOUT) return false
         if (!isDescendantOf(target, container, getParent)) return false
 
-        return performNodeClick(target)
+        val actionKey = buildPetraActionKey(ACTION_TYPE_ACCEPT, result.order, target)
+        if (actionKey == lastPetraActionKey && (nowMs - lastPetraActionAtMs) in 0 until PETRA_DUPLICATE_WINDOW_MS) {
+            return false
+        }
+
+        if (performNodeClick(target)) {
+            lastPetraActionKey = actionKey
+            lastPetraActionAtMs = nowMs
+            return true
+        }
+
+        var current: AccessibilityNodeInfo? = target
+        var depth = 0
+        while (depth < MAX_PETRA_ANCESTOR_DEPTH) {
+            val parent = current?.let { getParent(it) } ?: break
+            depth++
+            current = parent
+
+            if (parent == container) {
+                break
+            }
+            if (!isDescendantOf(parent, container, getParent)) {
+                break
+            }
+            if (parent.packageName?.toString() != PETRA_PACKAGE) {
+                break
+            }
+            if (!parent.isVisibleToUser || !parent.isEnabled || !parent.isClickable) {
+                continue
+            }
+
+            if (performNodeClick(parent)) {
+                lastPetraActionKey = actionKey
+                lastPetraActionAtMs = nowMs
+                return true
+            }
+        }
+
+        return false
     }
 
     internal fun attemptPetraReject(
         result: PetraScanResult,
-        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        nowMs: Long = SystemClock.elapsedRealtime()
     ): Boolean {
         val target = result.rejectNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
@@ -244,7 +289,39 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (!isPetraRejectNode(target)) return false
         if (target != result.rejectNode) return false
 
-        return performNodeClick(target)
+        val actionKey = buildPetraActionKey(ACTION_TYPE_REJECT, result.order, target)
+        if (actionKey == lastPetraActionKey && (nowMs - lastPetraActionAtMs) in 0 until PETRA_DUPLICATE_WINDOW_MS) {
+            return false
+        }
+
+        if (performNodeClick(target)) {
+            lastPetraActionKey = actionKey
+            lastPetraActionAtMs = nowMs
+            return true
+        }
+
+        var current: AccessibilityNodeInfo? = target
+        var depth = 0
+        while (depth < MAX_PETRA_ANCESTOR_DEPTH) {
+            val parent = current?.let { getParent(it) } ?: break
+            depth++
+            current = parent
+
+            if (parent.packageName?.toString() != PETRA_PACKAGE) {
+                break
+            }
+            if (!parent.isVisibleToUser || !parent.isEnabled || !parent.isClickable) {
+                continue
+            }
+
+            if (performNodeClick(parent)) {
+                lastPetraActionKey = actionKey
+                lastPetraActionAtMs = nowMs
+                return true
+            }
+        }
+
+        return false
     }
 
     internal fun acquireAndScanPetra(
@@ -869,6 +946,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         set(value) { activeBlockedOrderFingerprint = value }
 
     internal var expiredJeenyAcceptFingerprint: String? = null
+
+    internal var lastPetraActionKey: String? = null
+    internal var lastPetraActionAtMs: Long = 0L
 
     internal var blockedNotificationListener: ((match: BlockedLocationMatch, orderKey: String) -> Unit)? = null
 
@@ -1674,6 +1754,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val MAX_ORDER_ANCESTOR_DEPTH = 12
         const val MAX_LOCATION_SCOPE_ANCESTOR_DEPTH = 4
         const val MAX_CLICKABLE_ANCESTOR_DEPTH = 6
+        const val PETRA_DUPLICATE_WINDOW_MS = 750L
+        const val MAX_PETRA_ANCESTOR_DEPTH = 6
+        const val ACTION_TYPE_ACCEPT = "ACCEPT"
+        const val ACTION_TYPE_REJECT = "REJECT"
         const val JEENY_DUPLICATE_ACTION_WINDOW_MS = 750L
         const val POST_ACCEPT_CONFIRMATION_WINDOW_MS = 3000L
         const val POST_ACCEPT_SOUND_DELAY_MS = 2000L
@@ -2289,6 +2373,17 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val pickupNorm = order.pickupText?.let { normalizeLocationText(it) } ?: "null"
             val destNorm = order.destinationText?.let { normalizeLocationText(it) } ?: "null"
             return "PETRA|$priceStr|$etaStr|$pickupNorm|$destNorm"
+        }
+
+        internal fun buildPetraActionKey(
+            actionType: String,
+            order: OrderSnapshot,
+            targetNode: AccessibilityNodeInfo
+        ): String {
+            val rect = Rect()
+            targetNode.getBoundsInScreen(rect)
+            val fingerprint = buildPetraOrderFingerprint(order)
+            return "$actionType|$fingerprint|${rect.left},${rect.top},${rect.right},${rect.bottom}"
         }
 
         internal fun isClearlyDifferentOrder(fingerprintA: String?, fingerprintB: String?): Boolean {
