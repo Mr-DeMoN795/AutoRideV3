@@ -84,6 +84,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         lastJeenyActionAtMs = 0L
         lastPetraActionKey = null
         lastPetraActionAtMs = 0L
+        pendingPetraAccept = null
         cancelPostAcceptCallbacks()
     }
 
@@ -175,6 +176,21 @@ class ProductShellAccessibilityService : AccessibilityService() {
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
         dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): PetraScanResult? {
+        if (pendingPetraAccept != null) {
+            handlePetraPendingAccept(
+                event = event,
+                settings = settings,
+                nowMs = nowMs,
+                getRoot = getRoot,
+                getWindows = getWindows,
+                getChildren = getChildren,
+                getParent = getParent,
+                performNodeClick = performNodeClick,
+                dispatchGestureAction = dispatchGestureAction
+            )
+            return null
+        }
+
         val result = acquireAndScanPetra(
             event = event,
             settings = settings,
@@ -280,6 +296,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (performNodeClick(target)) {
             lastPetraActionKey = actionKey
             lastPetraActionAtMs = nowMs
+            pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(result.order), nowMs)
             return true
         }
 
@@ -306,6 +323,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             if (performNodeClick(parent)) {
                 lastPetraActionKey = actionKey
                 lastPetraActionAtMs = nowMs
+                pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(result.order), nowMs)
                 return true
             }
         }
@@ -364,6 +382,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (dispatched) {
             lastPetraActionKey = freshGestureActionKey
             lastPetraActionAtMs = nowMs
+            pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(fresh.order), nowMs)
             return true
         }
 
@@ -540,6 +559,236 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         return null
+    }
+
+    internal fun acquireAuthoritativePetraRoots(
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        }
+    ): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        val activeRoot = getRoot()
+        if (activeRoot != null && activeRoot.packageName?.toString() == PETRA_PACKAGE) {
+            roots.add(activeRoot)
+        }
+
+        val windowsList = getWindows()
+        if (!windowsList.isNullOrEmpty()) {
+            var inspected = 0
+            for (window in windowsList) {
+                if (!window.isActive && !window.isFocused) continue
+                if (inspected >= MAX_PETRA_FALLBACK_WINDOWS) break
+                inspected++
+
+                val windowRoot = window.root ?: continue
+                if (windowRoot.packageName?.toString() == PETRA_PACKAGE && windowRoot != activeRoot && !roots.contains(windowRoot)) {
+                    roots.add(windowRoot)
+                }
+            }
+        }
+        return roots
+    }
+
+    internal fun isPetraActiveTripAnchor(node: AccessibilityNodeInfo): Boolean {
+        if (node.packageName?.toString() != PETRA_PACKAGE) return false
+        if (!node.isVisibleToUser || !node.isEnabled) return false
+        val id = node.viewIdResourceName ?: return false
+        return id == ID_PETRA_CANCEL_TRIP_CARD ||
+               id == ID_PETRA_TRIP_HELP_LAYOUT ||
+               id == ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON
+    }
+
+    internal fun isPetraIncomingOfferIndicator(node: AccessibilityNodeInfo): Boolean {
+        if (node.packageName?.toString() != PETRA_PACKAGE) return false
+        val id = node.viewIdResourceName
+        if (id == ID_PETRA_ACCEPT_REJECT_LAYOUT) return true
+        if (isPetraAcceptNode(node)) return true
+        return false
+    }
+
+    internal fun scanPetraPostAcceptConfirmation(
+        root: AccessibilityNodeInfo,
+        maxNodes: Int = MAX_PETRA_POST_ACCEPT_NODES,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
+    ): PetraPostAcceptScanResult {
+        if (root.packageName?.toString() != PETRA_PACKAGE) {
+            return PetraPostAcceptScanResult(
+                offerPresent = false,
+                anchorPresent = false,
+                visitedCount = 0,
+                scanComplete = true
+            )
+        }
+
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        var offerPresent = false
+        var anchorPresent = false
+
+        while (queue.isNotEmpty() && visited < maxNodes) {
+            val node = queue.removeFirst()
+            visited++
+
+            if (node.packageName?.toString() == PETRA_PACKAGE) {
+                if (!offerPresent && isPetraIncomingOfferIndicator(node)) {
+                    offerPresent = true
+                }
+                if (!anchorPresent && isPetraActiveTripAnchor(node)) {
+                    anchorPresent = true
+                }
+            }
+
+            val customChildren = getChildren?.invoke(node)
+            if (customChildren != null) {
+                queue.addAll(customChildren)
+            } else {
+                val childCount = node.childCount
+                for (i in 0 until childCount) {
+                    val child = node.getChild(i)
+                    if (child != null) {
+                        queue.add(child)
+                    }
+                }
+            }
+        }
+
+        val scanComplete = queue.isEmpty()
+
+        return PetraPostAcceptScanResult(
+            offerPresent = offerPresent,
+            anchorPresent = anchorPresent,
+            visitedCount = visited,
+            scanComplete = scanComplete
+        )
+    }
+
+    internal fun scanAuthoritativePetraConfirmation(
+        roots: List<AccessibilityNodeInfo>,
+        maxNodesPerRoot: Int = MAX_PETRA_POST_ACCEPT_NODES,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
+    ): PetraMultiRootConfirmationResult {
+        if (roots.isEmpty()) {
+            return PetraMultiRootConfirmationResult(
+                offerPresent = false,
+                anchorPresent = false,
+                allScansComplete = false,
+                rootsInspected = 0
+            )
+        }
+
+        var anyOffer = false
+        var anyAnchor = false
+        var allComplete = true
+
+        for (root in roots) {
+            val scan = scanPetraPostAcceptConfirmation(root, maxNodesPerRoot, getChildren)
+            if (scan.offerPresent) {
+                anyOffer = true
+            }
+            if (scan.anchorPresent) {
+                anyAnchor = true
+            }
+            if (!scan.scanComplete) {
+                allComplete = false
+            }
+        }
+
+        return PetraMultiRootConfirmationResult(
+            offerPresent = anyOffer,
+            anchorPresent = anyAnchor,
+            allScansComplete = allComplete,
+            rootsInspected = roots.size
+        )
+    }
+
+    internal fun handlePetraPendingAccept(
+        event: AccessibilityEvent? = null,
+        settings: SettingsSnapshot,
+        nowMs: Long = SystemClock.elapsedRealtime(),
+        getRoot: () -> AccessibilityNodeInfo? = { rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
+    ): PetraPendingAcceptOutcome? {
+        val pending = pendingPetraAccept ?: return null
+        val elapsed = nowMs - pending.dispatchedAtMs
+        if (elapsed > PETRA_POST_ACCEPT_CONFIRMATION_WINDOW_MS || elapsed < 0L) {
+            pendingPetraAccept = null
+            return PetraPendingAcceptOutcome.EXPIRED_CLEARED
+        }
+
+        val roots = acquireAuthoritativePetraRoots(getRoot, getWindows)
+        if (roots.isEmpty()) {
+            return PetraPendingAcceptOutcome.NO_USABLE_ROOT_RETAINED
+        }
+
+        val confirmScan = scanAuthoritativePetraConfirmation(roots, MAX_PETRA_POST_ACCEPT_NODES, getChildren)
+        if (confirmScan.offerPresent) {
+            val orderScan = roots.firstNotNullOfOrNull { r ->
+                scanPetra(
+                    root = r,
+                    settings = settings,
+                    maxNodes = MAX_PETRA_VISITED_NODES,
+                    getChildren = getChildren,
+                    getParent = getParent,
+                    isSourceScan = false
+                )
+            }
+            if (orderScan != null) {
+                val currentFingerprint = buildPetraOrderFingerprint(orderScan.order)
+                if (currentFingerprint != pending.orderFingerprint) {
+                    pendingPetraAccept = null
+                    processPetraScanResult(
+                        result = orderScan,
+                        settings = settings,
+                        nowMs = nowMs,
+                        performNodeClick = performNodeClick,
+                        getParent = getParent,
+                        getRoot = getRoot,
+                        getWindows = getWindows,
+                        getChildren = getChildren,
+                        dispatchGestureAction = dispatchGestureAction
+                    )
+                    return PetraPendingAcceptOutcome.NEW_OFFER_PROCESSED
+                } else {
+                    return PetraPendingAcceptOutcome.SAME_OFFER_RETAINED
+                }
+            } else {
+                return PetraPendingAcceptOutcome.SAME_OFFER_RETAINED
+            }
+        } else {
+            if (confirmScan.anchorPresent && confirmScan.allScansComplete) {
+                confirmPetraAccept(pending, nowMs)
+                return PetraPendingAcceptOutcome.CONFIRMED
+            } else {
+                return PetraPendingAcceptOutcome.AWAITING_CONFIRMATION
+            }
+        }
+    }
+
+    internal fun confirmPetraAccept(pending: PendingPetraAccept, confirmedAtMs: Long): Boolean {
+        val orderKey = pending.orderFingerprint
+        val dispatchedAtMs = pending.dispatchedAtMs
+        pendingPetraAccept = null
+        lastConfirmedPetraOrderKey = orderKey
+        petraAcceptConfirmationCount++
+        onPetraAcceptConfirmed(orderKey, confirmedAtMs, dispatchedAtMs)
+        return true
+    }
+
+    internal fun onPetraAcceptConfirmed(
+        orderFingerprint: String,
+        confirmedAtMs: Long,
+        dispatchedAtMs: Long
+    ) {
+        // STEP 15A: Hook must NOT play sound, schedule sound, click navigation, or schedule navigation.
+        // Step 15B will implement those effects.
     }
 
     internal fun acquireAndScanPetra(
@@ -1254,6 +1503,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal var lastConfirmedAcceptOrderKey: String? = null
     internal var acceptConfirmationCount: Int = 0
 
+    internal var pendingPetraAccept: PendingPetraAccept? = null
+    internal var lastConfirmedPetraOrderKey: String? = null
+    internal var petraAcceptConfirmationCount: Int = 0
+
     private var lastJeenyActionKey: String? = null
     private var lastJeenyActionAtMs: Long = 0L
 
@@ -1960,6 +2213,34 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val blocked: Boolean get() = blockedMatch != null
     }
 
+    internal data class PendingPetraAccept(
+        val orderFingerprint: String,
+        val dispatchedAtMs: Long
+    )
+
+    internal enum class PetraPendingAcceptOutcome {
+        CONFIRMED,
+        EXPIRED_CLEARED,
+        SAME_OFFER_RETAINED,
+        NEW_OFFER_PROCESSED,
+        NO_USABLE_ROOT_RETAINED,
+        AWAITING_CONFIRMATION
+    }
+
+    internal data class PetraPostAcceptScanResult(
+        val offerPresent: Boolean,
+        val anchorPresent: Boolean,
+        val visitedCount: Int,
+        val scanComplete: Boolean
+    )
+
+    internal data class PetraMultiRootConfirmationResult(
+        val offerPresent: Boolean,
+        val anchorPresent: Boolean,
+        val allScansComplete: Boolean,
+        val rootsInspected: Int
+    )
+
     companion object {
         private const val PREFS_NAME = "taxi_clicker_prefs"
 
@@ -1982,10 +2263,17 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val POST_ACCEPT_DIRECTIONS_DELAY_MS = 3000L
         const val MAX_POST_ACCEPT_CONFIRMATION_NODES = 128
 
+        const val PETRA_POST_ACCEPT_CONFIRMATION_WINDOW_MS = 3000L
+        const val MAX_PETRA_POST_ACCEPT_NODES = 128
+
         const val MAX_PETRA_SOURCE_VISITED_NODES = 64
         const val MAX_PETRA_VISITED_NODES = 256
         const val MAX_PETRA_FALLBACK_WINDOWS = 8
         const val MAX_PETRA_ORDER_ANCESTOR_DEPTH = 12
+
+        const val ID_PETRA_CANCEL_TRIP_CARD = "com.PetraRide_Captain:id/cancel_trip_card"
+        const val ID_PETRA_TRIP_HELP_LAYOUT = "com.PetraRide_Captain:id/trip_help_layout"
+        const val ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON = "com.PetraRide_Captain:id/navigate_with_google_button"
 
         const val ID_PETRA_ACCEPT_REJECT_LAYOUT = "com.PetraRide_Captain:id/accept_reject_layout"
         const val ID_PETRA_ESTIMATED_TRIP_PRICE = "com.PetraRide_Captain:id/estimated_trip_price"
