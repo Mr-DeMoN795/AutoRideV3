@@ -788,8 +788,217 @@ class ProductShellAccessibilityService : AccessibilityService() {
         confirmedAtMs: Long,
         dispatchedAtMs: Long
     ) {
-        // STEP 15A: Hook must NOT play sound, schedule sound, click navigation, or schedule navigation.
-        // Step 15B will implement those effects.
+        currentPetraPostAcceptToken++
+        val token = currentPetraPostAcceptToken
+        isPetraPostAcceptSoundExecuted = false
+        isPetraPostAcceptNavigationExecuted = false
+
+        val elapsed = maxOf(0L, confirmedAtMs - dispatchedAtMs)
+        val soundRemainingMs = maxOf(0L, PETRA_POST_ACCEPT_SOUND_DELAY_MS - elapsed)
+        val navigationRemainingMs = maxOf(0L, PETRA_POST_ACCEPT_NAVIGATION_DELAY_MS - elapsed)
+
+        lastScheduledPetraSoundDelayMs = soundRemainingMs
+        lastScheduledPetraNavigationDelayMs = navigationRemainingMs
+
+        schedulePetraPostAcceptSound(token, soundRemainingMs)
+        schedulePetraPostAcceptNavigation(token, navigationRemainingMs)
+    }
+
+    internal fun schedulePetraPostAcceptSound(token: Long, delayMs: Long) {
+        val action = Runnable {
+            executePetraPostAcceptSound(token)
+        }
+        val scheduler = petraPostAcceptScheduler
+        if (scheduler != null) {
+            scheduler(delayMs, action)
+        } else {
+            ensurePetraPostAcceptHandler()?.postDelayed(action, delayMs)
+        }
+    }
+
+    internal fun schedulePetraPostAcceptNavigation(token: Long, delayMs: Long) {
+        val action = Runnable {
+            executePetraPostAcceptNavigation(token)
+        }
+        val scheduler = petraPostAcceptScheduler
+        if (scheduler != null) {
+            scheduler(delayMs, action)
+        } else {
+            ensurePetraPostAcceptHandler()?.postDelayed(action, delayMs)
+        }
+    }
+
+    private fun ensurePetraPostAcceptHandler(): Handler? {
+        if (petraPostAcceptHandler == null) {
+            try {
+                val looper = Looper.getMainLooper()
+                if (looper != null) {
+                    petraPostAcceptHandler = Handler(looper)
+                }
+            } catch (_: Exception) {}
+        }
+        return petraPostAcceptHandler
+    }
+
+    internal fun executePetraPostAcceptSound(token: Long) {
+        if (token != currentPetraPostAcceptToken) return
+        if (isPetraPostAcceptSoundExecuted) return
+        if (!currentSettings.soundOnAccept) return
+
+        isPetraPostAcceptSoundExecuted = true
+        petraSoundPlayCount++
+        try {
+            val ctx = runCatching { applicationContext }.getOrNull() ?: this
+            SoundHelper.playAcceptSound(ctx)
+        } catch (_: Exception) {}
+    }
+
+    internal fun executePetraPostAcceptNavigation(
+        token: Long,
+        getRoot: () -> AccessibilityNodeInfo? = { freshPetraNavigationRootProvider?.invoke() ?: rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean = { petraNavigationNodeClickPerformer?.invoke(it) ?: it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
+        dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
+    ): PetraNavigationResult? {
+        if (token != currentPetraPostAcceptToken) return null
+        if (isPetraPostAcceptNavigationExecuted) return null
+        if (!currentSettings.autoOpenMap) return null
+
+        isPetraPostAcceptNavigationExecuted = true
+
+        val node = findFreshPetraNavigationNode(getRoot, getWindows, getChildren) ?: run {
+            lastPetraNavigationResult = PetraNavigationResult.FAILED
+            return PetraNavigationResult.FAILED
+        }
+
+        return executePetraNavigationClick(
+            target = node,
+            performNodeClick = performNodeClick,
+            getParent = getParent,
+            dispatchGestureAction = dispatchGestureAction
+        )
+    }
+
+    internal fun findFreshPetraNavigationNode(
+        getRoot: () -> AccessibilityNodeInfo? = { freshPetraNavigationRootProvider?.invoke() ?: rootInActiveWindow },
+        getWindows: () -> List<android.view.accessibility.AccessibilityWindowInfo>? = {
+            try { windows } catch (_: Exception) { null }
+        },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
+    ): AccessibilityNodeInfo? {
+        val roots = acquireAuthoritativePetraRoots(getRoot, getWindows)
+        if (roots.isEmpty()) return null
+
+        for (root in roots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < MAX_PETRA_POST_ACCEPT_NAVIGATION_NODES) {
+                val node = queue.removeFirst()
+                visited++
+
+                if (isPetraNavigationNode(node)) {
+                    return node
+                }
+
+                val customChildren = getChildren?.invoke(node)
+                if (customChildren != null) {
+                    queue.addAll(customChildren)
+                } else {
+                    val childCount = node.childCount
+                    for (i in 0 until childCount) {
+                        val child = node.getChild(i)
+                        if (child != null) {
+                            queue.add(child)
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun executePetraNavigationClick(
+        target: AccessibilityNodeInfo,
+        performNodeClick: (AccessibilityNodeInfo) -> Boolean,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?,
+        dispatchGestureAction: (GestureDescription) -> Boolean
+    ): PetraNavigationResult {
+        // 1. Direct ACTION_CLICK
+        if (performNodeClick(target)) {
+            petraNavigationClickCount++
+            lastPetraNavigationResult = PetraNavigationResult.SUCCESS_DIRECT
+            return PetraNavigationResult.SUCCESS_DIRECT
+        }
+
+        // 2. Clickable ancestor
+        var current: AccessibilityNodeInfo? = target
+        var depth = 0
+        while (depth < MAX_PETRA_ANCESTOR_DEPTH) {
+            val parent = current?.let { getParent(it) } ?: break
+            depth++
+            current = parent
+
+            if (parent.packageName?.toString() != PETRA_PACKAGE) {
+                break
+            }
+            if (!parent.isVisibleToUser || !parent.isEnabled || !parent.isClickable) {
+                continue
+            }
+
+            if (performNodeClick(parent)) {
+                petraNavigationClickCount++
+                lastPetraNavigationResult = PetraNavigationResult.SUCCESS_ANCESTOR
+                return PetraNavigationResult.SUCCESS_ANCESTOR
+            }
+        }
+
+        // 3. Fresh gesture fallback
+        val bounds = Rect()
+        target.getBoundsInScreen(bounds)
+        if (bounds.width() <= 0 || bounds.height() <= 0) {
+            lastPetraNavigationResult = PetraNavigationResult.FAILED
+            return PetraNavigationResult.FAILED
+        }
+
+        val gesture = createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L)
+        val dispatched = try {
+            dispatchGestureAction(gesture)
+        } catch (_: Exception) {
+            false
+        }
+
+        if (dispatched) {
+            petraNavigationClickCount++
+            lastPetraNavigationResult = PetraNavigationResult.SUCCESS_GESTURE
+            return PetraNavigationResult.SUCCESS_GESTURE
+        }
+
+        lastPetraNavigationResult = PetraNavigationResult.FAILED
+        return PetraNavigationResult.FAILED
+    }
+
+    internal fun isPetraNavigationNode(node: AccessibilityNodeInfo): Boolean {
+        if (node.packageName?.toString() != PETRA_PACKAGE) return false
+        if (!node.isVisibleToUser || !node.isEnabled) return false
+        val id = node.viewIdResourceName
+        if (id == ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON) return true
+        val text = node.text?.toString()?.trim()
+        val desc = node.contentDescription?.toString()?.trim()
+        return isPetraNavigationLabel(text) || isPetraNavigationLabel(desc)
+    }
+
+    internal fun isPetraNavigationLabel(raw: String?): Boolean {
+        if (raw.isNullOrBlank()) return false
+        val trimmed = raw.trim()
+        if (trimmed.equals("Navigate With google", ignoreCase = true)) return true
+        if (trimmed.contains("التنقل بإستخدام جوجل")) return true
+        if (trimmed.contains("التنقل باستخدام جوجل")) return true
+        return false
     }
 
     internal fun acquireAndScanPetra(
@@ -1508,6 +1717,21 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal var lastConfirmedPetraOrderKey: String? = null
     internal var petraAcceptConfirmationCount: Int = 0
 
+    internal var currentPetraPostAcceptToken: Long = 0L
+    internal var isPetraPostAcceptSoundExecuted: Boolean = false
+    internal var isPetraPostAcceptNavigationExecuted: Boolean = false
+    internal var petraSoundPlayCount: Int = 0
+    internal var petraNavigationClickCount: Int = 0
+    internal var lastScheduledPetraSoundDelayMs: Long? = null
+    internal var lastScheduledPetraNavigationDelayMs: Long? = null
+    internal var lastPetraNavigationResult: PetraNavigationResult? = null
+
+    internal var freshPetraNavigationRootProvider: (() -> AccessibilityNodeInfo?)? = null
+    internal var petraNavigationNodeClickPerformer: ((AccessibilityNodeInfo) -> Boolean)? = null
+
+    internal var petraPostAcceptScheduler: ((delayMs: Long, action: Runnable) -> Unit)? = null
+    internal var petraPostAcceptHandler: Handler? = null
+
     private var lastJeenyActionKey: String? = null
     private var lastJeenyActionAtMs: Long = 0L
 
@@ -1549,6 +1773,17 @@ class ProductShellAccessibilityService : AccessibilityService() {
         lastScheduledSoundDelayMs = null
         lastScheduledDirectionsDelayMs = null
         postAcceptHandler?.removeCallbacksAndMessages(null)
+
+        cancelPetraPostAcceptCallbacks()
+    }
+
+    internal fun cancelPetraPostAcceptCallbacks() {
+        currentPetraPostAcceptToken++
+        isPetraPostAcceptSoundExecuted = false
+        isPetraPostAcceptNavigationExecuted = false
+        lastScheduledPetraSoundDelayMs = null
+        lastScheduledPetraNavigationDelayMs = null
+        petraPostAcceptHandler?.removeCallbacksAndMessages(null)
     }
 
     internal fun onJeenyAcceptConfirmed(
@@ -2242,6 +2477,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val rootsInspected: Int
     )
 
+    internal enum class PetraNavigationResult {
+        SUCCESS_DIRECT,
+        SUCCESS_ANCESTOR,
+        SUCCESS_GESTURE,
+        FAILED
+    }
+
     companion object {
         private const val PREFS_NAME = "taxi_clicker_prefs"
 
@@ -2265,7 +2507,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val MAX_POST_ACCEPT_CONFIRMATION_NODES = 128
 
         const val PETRA_POST_ACCEPT_CONFIRMATION_WINDOW_MS = 3000L
+        const val PETRA_POST_ACCEPT_SOUND_DELAY_MS = 2000L
+        const val PETRA_POST_ACCEPT_NAVIGATION_DELAY_MS = 3000L
         const val MAX_PETRA_POST_ACCEPT_NODES = 128
+        const val MAX_PETRA_POST_ACCEPT_NAVIGATION_NODES = 128
 
         const val MAX_PETRA_SOURCE_VISITED_NODES = 64
         const val MAX_PETRA_VISITED_NODES = 256
