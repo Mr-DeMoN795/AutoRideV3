@@ -601,6 +601,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     internal fun isPetraIncomingOfferIndicator(node: AccessibilityNodeInfo): Boolean {
         if (node.packageName?.toString() != PETRA_PACKAGE) return false
+        if (!node.isVisibleToUser || !node.isEnabled) return false
         val id = node.viewIdResourceName
         if (id == ID_PETRA_ACCEPT_REJECT_LAYOUT) return true
         if (isPetraAcceptNode(node)) return true

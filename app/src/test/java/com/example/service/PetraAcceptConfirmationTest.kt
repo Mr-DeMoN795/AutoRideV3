@@ -543,4 +543,71 @@ class PetraAcceptConfirmationTest {
         assertNull("No pending accept should result in null outcome", outcome2)
         assertEquals("Confirmation count should not increment twice", 1, service.petraAcceptConfirmationCount)
     }
+
+    @Test
+    fun `17 hidden accept_reject_layout is NOT an incoming offer indicator`() {
+        val hiddenLayout = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT,
+            visible = false,
+            enabled = true
+        )
+        assertFalse(
+            "Hidden accept_reject_layout must not be an incoming offer indicator",
+            service.isPetraIncomingOfferIndicator(hiddenLayout)
+        )
+    }
+
+    @Test
+    fun `18 disabled accept_reject_layout is NOT an incoming offer indicator`() {
+        val disabledLayout = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT,
+            visible = true,
+            enabled = false
+        )
+        assertFalse(
+            "Disabled accept_reject_layout must not be an incoming offer indicator",
+            service.isPetraIncomingOfferIndicator(disabledLayout)
+        )
+    }
+
+    @Test
+    fun `19 visible plus enabled accept_reject_layout IS an incoming offer indicator`() {
+        val visibleEnabledLayout = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT,
+            visible = true,
+            enabled = true
+        )
+        assertTrue(
+            "Visible and enabled accept_reject_layout must be an incoming offer indicator",
+            service.isPetraIncomingOfferIndicator(visibleEnabledLayout)
+        )
+    }
+
+    @Test
+    fun `20 hidden stale accept_reject_layout plus valid active-trip anchor plus complete scan yields confirmation succeeds`() {
+        val fingerprint = "PETRA|350|5"
+        service.pendingPetraAccept = PendingPetraAccept(fingerprint, 1000L)
+
+        val root = createNode()
+        val staleHiddenLayout = createNode(
+            id = ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT,
+            visible = false,
+            enabled = true
+        )
+        val cancelCard = createNode(id = ProductShellAccessibilityService.ID_PETRA_CANCEL_TRIP_CARD, visible = true, enabled = true)
+        val children = mapOf(root to listOf(staleHiddenLayout, cancelCard))
+
+        val outcome = service.handlePetraPendingAccept(
+            event = null,
+            settings = createSettings(),
+            nowMs = 1500L,
+            getRoot = { root },
+            getChildren = { children[it] ?: emptyList() }
+        )
+
+        assertEquals(PetraPendingAcceptOutcome.CONFIRMED, outcome)
+        assertNull(service.pendingPetraAccept)
+        assertEquals(fingerprint, service.lastConfirmedPetraOrderKey)
+        assertEquals(1, service.petraAcceptConfirmationCount)
+    }
 }
