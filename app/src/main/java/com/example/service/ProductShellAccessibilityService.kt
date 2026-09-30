@@ -339,13 +339,24 @@ class ProductShellAccessibilityService : AccessibilityService() {
         freshAccept.getBoundsInScreen(freshBounds)
         if (freshBounds.width() <= 0 || freshBounds.height() <= 0) return false
 
+        val freshGestureActionKey = buildPetraActionKey(
+            ACTION_TYPE_ACCEPT,
+            fresh.order,
+            freshAccept
+        )
+
         val gesture = createTapGesture(
             freshBounds.centerX().toFloat(),
             freshBounds.centerY().toFloat(),
             50L
         )
-        if (dispatchGestureAction(gesture)) {
-            lastPetraActionKey = actionKey
+        val dispatched = try {
+            dispatchGestureAction(gesture)
+        } catch (_: Exception) {
+            false
+        }
+        if (dispatched) {
+            lastPetraActionKey = freshGestureActionKey
             lastPetraActionAtMs = nowMs
             return true
         }
@@ -431,13 +442,24 @@ class ProductShellAccessibilityService : AccessibilityService() {
         freshReject.getBoundsInScreen(freshBounds)
         if (freshBounds.width() <= 0 || freshBounds.height() <= 0) return false
 
+        val freshGestureActionKey = buildPetraActionKey(
+            ACTION_TYPE_REJECT,
+            fresh.order,
+            freshReject
+        )
+
         val gesture = createTapGesture(
             freshBounds.centerX().toFloat(),
             freshBounds.centerY().toFloat(),
             50L
         )
-        if (dispatchGestureAction(gesture)) {
-            lastPetraActionKey = actionKey
+        val dispatched = try {
+            dispatchGestureAction(gesture)
+        } catch (_: Exception) {
+            false
+        }
+        if (dispatched) {
+            lastPetraActionKey = freshGestureActionKey
             lastPetraActionAtMs = nowMs
             return true
         }
