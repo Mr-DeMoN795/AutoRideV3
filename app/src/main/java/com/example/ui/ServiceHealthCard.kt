@@ -33,9 +33,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.service.BatteryOptimizationStatus
 import com.example.service.DiagnosticSnapshot
+import com.example.service.ClickDiagnosticResult
+import com.example.service.EvidenceStatus
+import com.example.service.LastTaxiScanDiagnostic
+import com.example.service.LastTaxiScanDiagnostics
+import com.example.service.RuleDiagnosticResult
 import com.example.service.ServiceDiagnostics
 import com.example.service.ServiceHealth
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val HealthCardDark = Color(0xFF151B20)
 private val HealthGold = Color(0xFFF5B82E)
@@ -61,12 +69,14 @@ fun ServiceHealthCard(
             }
         )
     }
+    var taxiDiagnostic by remember { mutableStateOf(LastTaxiScanDiagnostics.current) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000L)
             try {
                 snapshot = ServiceDiagnostics.capture(context)
+                taxiDiagnostic = LastTaxiScanDiagnostics.current
             } catch (_: Throwable) {
                 // Fail-open: keep current or null
             }
@@ -186,16 +196,35 @@ fun ServiceHealthCard(
                     )
                 }
 
-                // Copy Diagnostic Report
+                Text(
+                    text = t("آخر فحص للطلب", "Last Taxi Scan"),
+                    color = HealthGold,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+
+                val currentTaxiDiagnostic = taxiDiagnostic
+                if (currentTaxiDiagnostic == null) {
+                    Text(
+                        text = t("لم يتم تسجيل أي فحص للطلبات بعد", "No taxi scan recorded yet."),
+                        color = HealthMuted,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    LastTaxiScanRows(currentTaxiDiagnostic, isArabic)
+                }
+
+                // Copy latest taxi scan report
                 OutlinedButton(
                     onClick = {
                         try {
-                            val report = ServiceDiagnostics.generateDiagnosticReport(context)
+                            val report = LastTaxiScanDiagnostics.generateReport()
                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             clipboard?.setPrimaryClip(ClipData.newPlainText("AutoRide Diagnostics", report))
                             Toast.makeText(
                                 context,
-                                t("تم نسخ تقرير الفحص", "Diagnostic report copied"),
+                                t("تم نسخ تقرير الفحص", "Scan report copied"),
                                 Toast.LENGTH_SHORT
                             ).show()
                         } catch (_: Throwable) {}
@@ -204,7 +233,7 @@ fun ServiceHealthCard(
                     border = BorderStroke(1.dp, Color(0xFF28323A))
                 ) {
                     Text(
-                        text = t("نسخ تقرير الفحص", "Copy Diagnostic Report"),
+                        text = t("نسخ تقرير الفحص", "Copy Scan Report"),
                         color = Color.White,
                         fontSize = 13.sp
                     )
@@ -212,6 +241,60 @@ fun ServiceHealthCard(
             }
         }
     }
+}
+
+@Composable
+private fun LastTaxiScanRows(diagnostic: LastTaxiScanDiagnostic, isArabic: Boolean) {
+    fun t(ar: String, en: String) = if (isArabic) ar else en
+    fun words(value: Enum<*>) = value.name.replace('_', ' ')
+    fun evidenceColor(value: EvidenceStatus) = when (value) {
+        EvidenceStatus.FOUND -> HealthSuccess
+        EvidenceStatus.NOT_FOUND -> HealthMuted
+        EvidenceStatus.NOT_REQUIRED -> HealthMuted
+    }
+    fun ruleColor(value: RuleDiagnosticResult) = when (value) {
+        RuleDiagnosticResult.PASS -> HealthSuccess
+        RuleDiagnosticResult.FAIL -> HealthDanger
+        RuleDiagnosticResult.NOT_EVALUATED, RuleDiagnosticResult.NOT_REQUIRED -> HealthMuted
+    }
+    fun clickColor(value: ClickDiagnosticResult) = when (value) {
+        ClickDiagnosticResult.SUCCESS -> HealthSuccess
+        ClickDiagnosticResult.FAILED -> HealthDanger
+        ClickDiagnosticResult.NOT_TRIED -> HealthMuted
+    }
+    fun yesNo(value: Boolean?) = when (value) {
+        true -> t("نعم", "YES")
+        false -> t("لا", "NO")
+        null -> t("لم يفحص", "NOT CHECKED")
+    }
+    val price = diagnostic.priceMinorUnits?.let { String.format(Locale.US, "%.2f JOD", it / 100.0) }
+        ?: t("غير موجود", "NOT FOUND")
+    val eta = diagnostic.etaMinutes?.let { t("$it دقيقة", "$it min") } ?: t("غير موجود", "NOT FOUND")
+    val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(diagnostic.timestampMs))
+
+    HealthStatusRow(t("المزود", "Provider"), diagnostic.provider?.name ?: "—", Color.White)
+    HealthStatusRow(t("الحزمة", "Package"), diagnostic.packageName ?: "—", HealthMuted)
+    HealthStatusRow(t("الفحص", "Scan"), words(diagnostic.scanStatus), if (diagnostic.scanStatus.name == "FAILED") HealthDanger else HealthSuccess)
+    HealthStatusRow(t("قبول", "Accept"), words(diagnostic.acceptStatus), evidenceColor(diagnostic.acceptStatus))
+    HealthStatusRow(t("رفض", "Reject"), words(diagnostic.rejectStatus), evidenceColor(diagnostic.rejectStatus))
+    HealthStatusRow(t("السعر", "Price"), price, if (diagnostic.priceFound) HealthSuccess else HealthMuted)
+    HealthStatusRow(t("الوقت", "ETA"), eta, if (diagnostic.etaFound) HealthSuccess else HealthMuted)
+    HealthStatusRow(t("الدفع", "Payment"), words(diagnostic.paymentMethod), if (diagnostic.paymentMethod.name == "NOT_FOUND") HealthMuted else HealthSuccess)
+    HealthStatusRow(t("حاوية الطلب", "Container"), words(diagnostic.orderContainerStatus), evidenceColor(diagnostic.orderContainerStatus))
+    HealthStatusRow(t("بوابة الحزمة", "Package Gate"), words(diagnostic.packageGate), ruleColor(diagnostic.packageGate))
+    HealthStatusRow(t("شرط السعر", "Price Rule"), words(diagnostic.priceCondition), ruleColor(diagnostic.priceCondition))
+    HealthStatusRow(t("شرط الوقت", "ETA Rule"), words(diagnostic.etaCondition), ruleColor(diagnostic.etaCondition))
+    HealthStatusRow(t("الموقع المحظور", "Blocked Location"), words(diagnostic.blockedLocationCheck), ruleColor(diagnostic.blockedLocationCheck))
+    HealthStatusRow(t("المطابقة", "Matcher"), words(diagnostic.matcherResult), ruleColor(diagnostic.matcherResult))
+    HealthStatusRow(t("الهدف ظاهر", "Target Visible"), yesNo(diagnostic.targetVisible), if (diagnostic.targetVisible == true) HealthSuccess else HealthMuted)
+    HealthStatusRow(t("الهدف مفعل", "Target Enabled"), yesNo(diagnostic.targetEnabled), if (diagnostic.targetEnabled == true) HealthSuccess else HealthMuted)
+    HealthStatusRow(t("الحدود", "Bounds"), if (diagnostic.targetBoundsValid == true) t("صالحة", "VALID") else if (diagnostic.targetBoundsValid == false) t("غير صالحة", "INVALID") else t("لم تفحص", "NOT CHECKED"), if (diagnostic.targetBoundsValid == true) HealthSuccess else HealthMuted)
+    HealthStatusRow(t("النقر المباشر", "Direct Click"), words(diagnostic.directClick), clickColor(diagnostic.directClick))
+    HealthStatusRow(t("نقر العنصر الأب", "Ancestor Click"), words(diagnostic.ancestorClick), clickColor(diagnostic.ancestorClick))
+    HealthStatusRow(t("نقرة الإيماءة", "Gesture Click"), words(diagnostic.gestureClick), clickColor(diagnostic.gestureClick))
+    HealthStatusRow(t("النتيجة النهائية", "Final Result"), words(diagnostic.finalAction), if (diagnostic.finalAction.name == "NONE") HealthMuted else HealthSuccess)
+    HealthStatusRow(t("سبب الفشل", "Failure Reason"), words(diagnostic.failureReason), if (diagnostic.failureReason.name == "NONE") HealthSuccess else HealthDanger)
+    HealthStatusRow(t("الوقت", "Time"), time, HealthMuted)
 }
 
 @Composable

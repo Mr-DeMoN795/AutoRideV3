@@ -264,6 +264,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
         dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): PetraScanResult {
         if (AllSupportedWaitingController.current.isWaiting) return result
+        LastTaxiScanDiagnostics.record(
+            TaxiScanDiagnosticFactory.fromOrder(
+                provider = TaxiDiagnosticProvider.PETRA,
+                packageName = result.packageName,
+                order = result.order,
+                settings = settings,
+                acceptFound = result.acceptNode != null,
+                rejectFound = result.rejectNode != null,
+                containerFound = true,
+                blocked = result.blocked,
+                paymentMethod = result.paymentMethod
+            )
+        )
         if (result.blocked) {
             return result
         }
@@ -316,6 +329,20 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): Boolean {
         if (AllSupportedWaitingController.current.isWaiting) return false
         val target = result.acceptNode ?: return false
+        val initialBounds = Rect().also { target.getBoundsInScreen(it) }
+        LastTaxiScanDiagnostics.update {
+            it.copy(
+                targetVisible = target.isVisibleToUser,
+                targetEnabled = target.isEnabled,
+                targetBoundsValid = initialBounds.width() > 0 && initialBounds.height() > 0,
+                failureReason = when {
+                    !target.isVisibleToUser -> TaxiScanFailureReason.ACCEPT_TARGET_NOT_VISIBLE
+                    !target.isEnabled -> TaxiScanFailureReason.ACCEPT_TARGET_DISABLED
+                    initialBounds.width() <= 0 || initialBounds.height() <= 0 -> TaxiScanFailureReason.ACCEPT_TARGET_INVALID_BOUNDS
+                    else -> it.failureReason
+                }
+            )
+        }
         if (result.order.provider != Provider.PETRA) return false
         if (TaxiTestIdentity.packageName(target.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!target.isVisibleToUser) return false
@@ -335,8 +362,16 @@ class ProductShellAccessibilityService : AccessibilityService() {
             lastPetraActionKey = actionKey
             lastPetraActionAtMs = nowMs
             pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(result.order), nowMs)
+            LastTaxiScanDiagnostics.update {
+                it.copy(
+                    directClick = ClickDiagnosticResult.SUCCESS,
+                    finalAction = FinalTaxiActionDiagnostic.ACCEPT,
+                    failureReason = TaxiScanFailureReason.NONE
+                )
+            }
             return true
         }
+        LastTaxiScanDiagnostics.update { it.copy(directClick = ClickDiagnosticResult.FAILED) }
 
         var current: AccessibilityNodeInfo? = target
         var depth = 0
@@ -362,11 +397,29 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 lastPetraActionKey = actionKey
                 lastPetraActionAtMs = nowMs
                 pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(result.order), nowMs)
+                LastTaxiScanDiagnostics.update {
+                    it.copy(
+                        ancestorClick = ClickDiagnosticResult.SUCCESS,
+                        finalAction = FinalTaxiActionDiagnostic.ACCEPT,
+                        failureReason = TaxiScanFailureReason.NONE
+                    )
+                }
                 return true
             }
         }
+        LastTaxiScanDiagnostics.update { it.copy(ancestorClick = ClickDiagnosticResult.FAILED) }
 
         // --- FRESH RESCAN GESTURE FALLBACK ---
+        fun failGestureDiagnostic(): Boolean {
+            LastTaxiScanDiagnostics.update {
+                it.copy(
+                    gestureClick = ClickDiagnosticResult.FAILED,
+                    finalAction = FinalTaxiActionDiagnostic.NONE,
+                    failureReason = TaxiScanFailureReason.GESTURE_CLICK_FAILED
+                )
+            }
+            return false
+        }
         val resolvedSettings = settings ?: currentSettings
         val fresh = freshRescanPetraForGesture(
             settings = resolvedSettings,
@@ -374,26 +427,26 @@ class ProductShellAccessibilityService : AccessibilityService() {
             getWindows = getWindows,
             getChildren = getChildren,
             getParent = getParent
-        ) ?: return false
+        ) ?: return failGestureDiagnostic()
 
-        if (fresh.blocked) return false
-        if (!OrderMatcher.canEvaluate(fresh.order, resolvedSettings)) return false
-        if (!OrderMatcher.matches(fresh.order, resolvedSettings)) return false
-        if (buildPetraOrderFingerprint(result.order) != buildPetraOrderFingerprint(fresh.order)) return false
+        if (fresh.blocked) return failGestureDiagnostic()
+        if (!OrderMatcher.canEvaluate(fresh.order, resolvedSettings)) return failGestureDiagnostic()
+        if (!OrderMatcher.matches(fresh.order, resolvedSettings)) return failGestureDiagnostic()
+        if (buildPetraOrderFingerprint(result.order) != buildPetraOrderFingerprint(fresh.order)) return failGestureDiagnostic()
 
-        val freshAccept = fresh.acceptNode ?: return false
-        if (TaxiTestIdentity.packageName(freshAccept.packageName?.toString()) != PETRA_PACKAGE) return false
-        if (!freshAccept.isVisibleToUser || !freshAccept.isEnabled) return false
-        if (!isPetraAcceptNode(freshAccept)) return false
+        val freshAccept = fresh.acceptNode ?: return failGestureDiagnostic()
+        if (TaxiTestIdentity.packageName(freshAccept.packageName?.toString()) != PETRA_PACKAGE) return failGestureDiagnostic()
+        if (!freshAccept.isVisibleToUser || !freshAccept.isEnabled) return failGestureDiagnostic()
+        if (!isPetraAcceptNode(freshAccept)) return failGestureDiagnostic()
 
         val freshContainer = fresh.orderContainer
-        if (TaxiTestIdentity.packageName(freshContainer.packageName?.toString()) != PETRA_PACKAGE) return false
-        if (!isPetraOrderContainerNode(freshContainer) && !fresh.semanticContainerEvidence) return false
-        if (!isDescendantOf(freshAccept, freshContainer, getParent)) return false
+        if (TaxiTestIdentity.packageName(freshContainer.packageName?.toString()) != PETRA_PACKAGE) return failGestureDiagnostic()
+        if (!isPetraOrderContainerNode(freshContainer) && !fresh.semanticContainerEvidence) return failGestureDiagnostic()
+        if (!isDescendantOf(freshAccept, freshContainer, getParent)) return failGestureDiagnostic()
 
         val freshBounds = Rect()
         freshAccept.getBoundsInScreen(freshBounds)
-        if (freshBounds.width() <= 0 || freshBounds.height() <= 0) return false
+        if (freshBounds.width() <= 0 || freshBounds.height() <= 0) return failGestureDiagnostic()
 
         val freshGestureActionKey = buildPetraActionKey(
             ACTION_TYPE_ACCEPT,
@@ -404,7 +457,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             freshGestureActionKey == lastPetraActionKey &&
             (nowMs - lastPetraActionAtMs) in 0 until PETRA_DUPLICATE_WINDOW_MS
         ) {
-            return false
+            return failGestureDiagnostic()
         }
 
         val gesture = createTapGesture(
@@ -421,10 +474,17 @@ class ProductShellAccessibilityService : AccessibilityService() {
             lastPetraActionKey = freshGestureActionKey
             lastPetraActionAtMs = nowMs
             pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(fresh.order), nowMs)
+            LastTaxiScanDiagnostics.update {
+                it.copy(
+                    gestureClick = ClickDiagnosticResult.SUCCESS,
+                    finalAction = FinalTaxiActionDiagnostic.ACCEPT,
+                    failureReason = TaxiScanFailureReason.NONE
+                )
+            }
             return true
         }
 
-        return false
+        return failGestureDiagnostic()
     }
 
     internal fun attemptPetraReject(
@@ -442,6 +502,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): Boolean {
         if (AllSupportedWaitingController.current.isWaiting) return false
         val target = result.rejectNode ?: return false
+        val targetBounds = Rect().also { target.getBoundsInScreen(it) }
+        LastTaxiScanDiagnostics.update {
+            it.copy(
+                targetVisible = target.isVisibleToUser,
+                targetEnabled = target.isEnabled,
+                targetBoundsValid = targetBounds.width() > 0 && targetBounds.height() > 0
+            )
+        }
         if (result.order.provider != Provider.PETRA) return false
         if (TaxiTestIdentity.packageName(target.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!target.isVisibleToUser) return false
@@ -457,8 +525,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (performNodeClick(target)) {
             lastPetraActionKey = actionKey
             lastPetraActionAtMs = nowMs
+            LastTaxiScanDiagnostics.update {
+                it.copy(directClick = ClickDiagnosticResult.SUCCESS, finalAction = FinalTaxiActionDiagnostic.REJECT, failureReason = TaxiScanFailureReason.NONE)
+            }
             return true
         }
+        LastTaxiScanDiagnostics.update { it.copy(directClick = ClickDiagnosticResult.FAILED) }
 
         var current: AccessibilityNodeInfo? = target
         var depth = 0
@@ -477,9 +549,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
             if (performNodeClick(parent)) {
                 lastPetraActionKey = actionKey
                 lastPetraActionAtMs = nowMs
+                LastTaxiScanDiagnostics.update {
+                    it.copy(ancestorClick = ClickDiagnosticResult.SUCCESS, finalAction = FinalTaxiActionDiagnostic.REJECT, failureReason = TaxiScanFailureReason.NONE)
+                }
                 return true
             }
         }
+        LastTaxiScanDiagnostics.update { it.copy(ancestorClick = ClickDiagnosticResult.FAILED) }
 
         // --- FRESH RESCAN GESTURE FALLBACK ---
         val resolvedSettings = settings ?: currentSettings
@@ -531,9 +607,15 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (dispatched) {
             lastPetraActionKey = freshGestureActionKey
             lastPetraActionAtMs = nowMs
+            LastTaxiScanDiagnostics.update {
+                it.copy(gestureClick = ClickDiagnosticResult.SUCCESS, finalAction = FinalTaxiActionDiagnostic.REJECT, failureReason = TaxiScanFailureReason.NONE)
+            }
             return true
         }
 
+        LastTaxiScanDiagnostics.update {
+            it.copy(gestureClick = ClickDiagnosticResult.FAILED, finalAction = FinalTaxiActionDiagnostic.NONE, failureReason = TaxiScanFailureReason.GESTURE_CLICK_FAILED)
+        }
         return false
     }
 
@@ -1148,6 +1230,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         var destinationText: String? = null
         var blockedMatch: BlockedLocationMatch? = null
         var semanticContainerEvidence = false
+        val paymentMethod = PaymentMethodAccumulator()
         val locationScopeNodes = mutableListOf<AccessibilityNodeInfo>()
         val approvedNodes = mutableListOf<AccessibilityNodeInfo>()
 
@@ -1157,6 +1240,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
             if (TaxiTestIdentity.packageName(node.packageName?.toString()) == PETRA_PACKAGE) {
                 approvedNodes.add(node)
+                paymentMethod.observe(
+                    PaymentMethodDiagnostics.detect(
+                        node.viewIdResourceName,
+                        node.text?.toString(),
+                        node.contentDescription?.toString()
+                    )
+                )
                 val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
                 val signal = OfferSignalResolver.resolve(
                     node.viewIdResourceName,
@@ -1284,7 +1374,26 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
-        val finalContainer = orderContainer ?: return null
+        fun recordFailedScan(containerFound: Boolean) {
+            LastTaxiScanDiagnostics.record(
+                TaxiScanDiagnosticFactory.failedScan(
+                    provider = TaxiDiagnosticProvider.PETRA,
+                    packageName = root.packageName?.toString(),
+                    settings = settings,
+                    acceptFound = acceptCandidate != null,
+                    rejectFound = rejectCandidate != null,
+                    priceMinorUnits = priceMinorUnits,
+                    etaMinutes = etaMinutes,
+                    containerFound = containerFound,
+                    paymentMethod = paymentMethod.value
+                )
+            )
+        }
+
+        val finalContainer = orderContainer ?: run {
+            recordFailedScan(containerFound = false)
+            return null
+        }
 
         if (isSourceScan && !isPetraOrderContainerNode(finalContainer) &&
             acceptCandidate != null && etaMinutes != null
@@ -1309,15 +1418,23 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
-        val validAccept = acceptCandidate ?: return null
+        val validAccept = acceptCandidate ?: run {
+            recordFailedScan(containerFound = true)
+            return null
+        }
         if (validAccept != finalContainer && !isDescendantOf(validAccept, finalContainer, getParent)) {
+            recordFailedScan(containerFound = false)
             return null
         }
 
-        val validEta = etaMinutes ?: return null
+        val validEta = etaMinutes ?: run {
+            recordFailedScan(containerFound = true)
+            return null
+        }
 
         val priceRequired = settings.priceCondition.isEnabled && settings.priceCondition.thresholdMinorUnits != null
         if (priceRequired && priceMinorUnits == null) {
+            recordFailedScan(containerFound = true)
             return null
         }
 
@@ -1343,7 +1460,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
             rejectNode = rejectCandidate,
             orderContainer = finalContainer,
             scanComplete = scanComplete,
-            semanticContainerEvidence = semanticContainerEvidence
+            semanticContainerEvidence = semanticContainerEvidence,
+            packageName = root.packageName?.toString(),
+            paymentMethod = paymentMethod.value
         )
     }
 
@@ -1433,6 +1552,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         var etaMinutes: Int? = null
         var priceMinorUnits: Int? = null
+        val paymentMethod = PaymentMethodAccumulator()
         val approvedNodes = mutableListOf<AccessibilityNodeInfo>()
 
         val hasBlockedLocations = settings.blockedLocations.any { it.isNotBlank() }
@@ -1450,6 +1570,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 approvedNodes.add(node)
                 val text = node.text?.toString()?.trim()
                 val desc = node.contentDescription?.toString()?.trim()
+                paymentMethod.observe(
+                    PaymentMethodDiagnostics.detect(node.viewIdResourceName, text, desc)
+                )
                 val signal = OfferSignalResolver.resolve(node.viewIdResourceName, text, desc)
 
                 var checkedBounds = false
@@ -1672,6 +1795,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 priceMinorUnits = priceMinorUnits
             )
         ) {
+            LastTaxiScanDiagnostics.record(
+                TaxiScanDiagnosticFactory.failedScan(
+                    provider = TaxiDiagnosticProvider.JEENY,
+                    packageName = root.packageName?.toString(),
+                    settings = settings,
+                    acceptFound = acceptCandidate != null,
+                    rejectFound = rejectCandidate != null,
+                    priceMinorUnits = priceMinorUnits,
+                    etaMinutes = etaMinutes,
+                    containerFound = false,
+                    paymentMethod = paymentMethod.value
+                )
+            )
             return null
         }
 
@@ -1687,7 +1823,22 @@ class ProductShellAccessibilityService : AccessibilityService() {
             pickupAnchor = pickupAnchorCandidate,
             destinationAnchor = destinationAnchorCandidate,
             getParent = getParent
-        ) ?: return null
+        ) ?: run {
+            LastTaxiScanDiagnostics.record(
+                TaxiScanDiagnosticFactory.failedScan(
+                    provider = TaxiDiagnosticProvider.JEENY,
+                    packageName = root.packageName?.toString(),
+                    settings = settings,
+                    acceptFound = true,
+                    rejectFound = rejectCandidate != null,
+                    priceMinorUnits = priceMinorUnits,
+                    etaMinutes = etaMinutes,
+                    containerFound = false,
+                    paymentMethod = paymentMethod.value
+                )
+            )
+            return null
+        }
 
         val validatedRejectNode = validateRejectCandidate(rejectCandidate, orderContainer, getParent = getParent)
         val rejectAvailable = validatedRejectNode != null
@@ -1718,7 +1869,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
             blockedMatch = blockedMatch,
             acceptNode = acceptNode,
             rejectNode = validatedRejectNode,
-            orderContainer = orderContainer
+            orderContainer = orderContainer,
+            packageName = root.packageName?.toString(),
+            paymentMethod = paymentMethod.value
         )
     }
 
@@ -1895,6 +2048,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
         nowMs: Long
     ) {
         if (AllSupportedWaitingController.current.isWaiting) return
+        LastTaxiScanDiagnostics.record(
+            TaxiScanDiagnosticFactory.fromOrder(
+                provider = TaxiDiagnosticProvider.JEENY,
+                packageName = result.packageName,
+                order = result.order,
+                settings = settings,
+                acceptFound = result.acceptNode != null,
+                rejectFound = result.rejectNode != null,
+                containerFound = true,
+                blocked = result.blocked,
+                paymentMethod = result.paymentMethod
+            )
+        )
         if (result.blockedMatch != null) {
             val currentOrderFingerprint = buildJeenyOrderFingerprint(result.order)
             if (activeBlockedOrderFingerprint != currentOrderFingerprint) {
@@ -2588,11 +2754,30 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): ActionDispatchResult {
         if (AllSupportedWaitingController.current.isWaiting) return ActionDispatchResult.FAILED
         if (target == null || !isDescendantOf(target, orderContainer, getParent)) {
+            LastTaxiScanDiagnostics.update { it.copy(failureReason = TaxiScanFailureReason.UNKNOWN) }
             return ActionDispatchResult.FAILED
         }
 
         val bounds = Rect()
-        if (!isTargetValidForAction(target, actionType, bounds)) {
+        val targetValidForAction = isTargetValidForAction(target, actionType, bounds)
+        LastTaxiScanDiagnostics.update {
+            it.copy(
+                targetVisible = target.isVisibleToUser,
+                targetEnabled = target.isEnabled,
+                targetBoundsValid = bounds.width() > 0 && bounds.height() > 0
+            )
+        }
+        if (!targetValidForAction) {
+            LastTaxiScanDiagnostics.update {
+                it.copy(
+                    failureReason = when {
+                        !target.isVisibleToUser -> TaxiScanFailureReason.ACCEPT_TARGET_NOT_VISIBLE
+                        !target.isEnabled -> TaxiScanFailureReason.ACCEPT_TARGET_DISABLED
+                        bounds.width() <= 0 || bounds.height() <= 0 -> TaxiScanFailureReason.ACCEPT_TARGET_INVALID_BOUNDS
+                        else -> TaxiScanFailureReason.UNKNOWN
+                    }
+                )
+            }
             return ActionDispatchResult.FAILED
         }
         val validTarget = target
@@ -2607,8 +2792,16 @@ class ProductShellAccessibilityService : AccessibilityService() {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
             onActionDispatched(actionType, order, nowMs)
+            LastTaxiScanDiagnostics.update {
+                it.copy(
+                    directClick = ClickDiagnosticResult.SUCCESS,
+                    finalAction = if (actionType == JeenyActionType.ACCEPT) FinalTaxiActionDiagnostic.ACCEPT else FinalTaxiActionDiagnostic.REJECT,
+                    failureReason = TaxiScanFailureReason.NONE
+                )
+            }
             return ActionDispatchResult.DIRECT_NODE
         }
+        LastTaxiScanDiagnostics.update { it.copy(directClick = ClickDiagnosticResult.FAILED) }
 
         // 2. Clickable ancestor fallback
         val ancestor = findClickableAncestor(validTarget, orderContainer, getParent)
@@ -2616,17 +2809,39 @@ class ProductShellAccessibilityService : AccessibilityService() {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
             onActionDispatched(actionType, order, nowMs)
+            LastTaxiScanDiagnostics.update {
+                it.copy(
+                    ancestorClick = ClickDiagnosticResult.SUCCESS,
+                    finalAction = if (actionType == JeenyActionType.ACCEPT) FinalTaxiActionDiagnostic.ACCEPT else FinalTaxiActionDiagnostic.REJECT,
+                    failureReason = TaxiScanFailureReason.NONE
+                )
+            }
             return ActionDispatchResult.CLICKABLE_ANCESTOR
         }
+        LastTaxiScanDiagnostics.update { it.copy(ancestorClick = ClickDiagnosticResult.FAILED) }
 
         // 3. Gesture fallback
         if (dispatchGestureAction(validTarget, actionType)) {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
             onActionDispatched(actionType, order, nowMs)
+            LastTaxiScanDiagnostics.update {
+                it.copy(
+                    gestureClick = ClickDiagnosticResult.SUCCESS,
+                    finalAction = if (actionType == JeenyActionType.ACCEPT) FinalTaxiActionDiagnostic.ACCEPT else FinalTaxiActionDiagnostic.REJECT,
+                    failureReason = TaxiScanFailureReason.NONE
+                )
+            }
             return ActionDispatchResult.GESTURE_DISPATCHED
         }
 
+        LastTaxiScanDiagnostics.update {
+            it.copy(
+                gestureClick = ClickDiagnosticResult.FAILED,
+                finalAction = FinalTaxiActionDiagnostic.NONE,
+                failureReason = TaxiScanFailureReason.GESTURE_CLICK_FAILED
+            )
+        }
         return ActionDispatchResult.FAILED
     }
 
@@ -2714,7 +2929,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val blockedMatch: BlockedLocationMatch?,
         val acceptNode: AccessibilityNodeInfo?,
         val rejectNode: AccessibilityNodeInfo?,
-        val orderContainer: AccessibilityNodeInfo
+        val orderContainer: AccessibilityNodeInfo,
+        val packageName: String? = null,
+        val paymentMethod: PaymentMethodDiagnostic = PaymentMethodDiagnostic.NOT_FOUND
     ) {
         val blocked: Boolean get() = blockedMatch != null
     }
@@ -2726,7 +2943,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val rejectNode: AccessibilityNodeInfo?,
         val orderContainer: AccessibilityNodeInfo,
         val scanComplete: Boolean = true,
-        val semanticContainerEvidence: Boolean = false
+        val semanticContainerEvidence: Boolean = false,
+        val packageName: String? = null,
+        val paymentMethod: PaymentMethodDiagnostic = PaymentMethodDiagnostic.NOT_FOUND
     ) {
         val blocked: Boolean get() = blockedMatch != null
     }
