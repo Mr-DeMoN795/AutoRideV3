@@ -71,6 +71,22 @@ class TaxiSimulatorEventPathTest {
         }
         return root
     }
+    private fun flexibleCard(): AccessibilityNodeInfo {
+        val root = node()
+        val container = node(); add(root, container)
+        add(container, node("3.50", "estimated_fare"))
+        add(container, node("5 minutes", "pickup_time"))
+        val accept = node(id = "btn_accept").apply { isClickable = true }
+        val reject = node(id = "btn_decline").apply { isClickable = true }
+        add(container, accept); add(container, reject)
+        shadowOf(accept).setOnPerformActionListener { action, _ ->
+            if (action == AccessibilityNodeInfo.ACTION_CLICK) { accepts++; true } else false
+        }
+        shadowOf(reject).setOnPerformActionListener { action, _ ->
+            if (action == AccessibilityNodeInfo.ACTION_CLICK) { rejects++; true } else false
+        }
+        return root
+    }
     private fun event(root: AccessibilityNodeInfo) {
         shadowOf(service).setRootInActiveWindow(root)
         val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
@@ -84,6 +100,13 @@ class TaxiSimulatorEventPathTest {
     @Test fun `Petra simulator event and resource aliases reach real accept action`() {
         pkg = TaxiTestIdentity.PETRA_TEST
         event(card()); assertEquals(1, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `Jeeny semantic aliases still use the real Jeeny event path`() {
+        event(flexibleCard()); assertEquals(1, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `Petra semantic aliases still use the real Petra event path`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(flexibleCard()); assertEquals(1, accepts); assertEquals(0, rejects)
     }
     @Test fun `Jeeny nonmatching order reaches opt-in reject`() {
         prefs.edit().putBoolean("reject_order_with_x", true).commit()

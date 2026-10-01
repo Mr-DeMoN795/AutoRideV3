@@ -275,16 +275,17 @@ class Step16HardeningTest {
     }
 
     @Test
-    fun `15 Accessibility package filter remains exactly Jeeny and Petra`() {
+    fun `15 Accessibility package gate resolves exact approved providers before scanning`() {
         assertEquals("me.com.easytaxista", ProductShellAccessibilityService.JEENY_PACKAGE)
         assertEquals("com.PetraRide_Captain", ProductShellAccessibilityService.PETRA_PACKAGE)
 
         val file = getSourceFile("src/main/java/com/example/service/ProductShellAccessibilityService.kt")
         val content = file.readText()
-        assertTrue(content.contains("when (packageName)"))
-        assertTrue(content.contains("JEENY_PACKAGE ->"))
-        assertTrue(content.contains("PETRA_PACKAGE ->"))
-        assertTrue(content.contains("else -> return"))
+        assertTrue(content.contains("val rawPackage = event?.packageName?.toString()"))
+        assertTrue(content.contains("TaxiTestIdentity.resolveProvider(rawPackage) ?: return"))
+        assertTrue(content.contains("when (provider)"))
+        assertTrue(content.contains("TaxiProviderIdentity.JEENY ->"))
+        assertTrue(content.contains("TaxiProviderIdentity.PETRA ->"))
     }
 
     @Test
