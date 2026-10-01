@@ -16,7 +16,15 @@ enum class RuleDiagnosticResult { PASS, FAIL, NOT_EVALUATED, NOT_REQUIRED }
 enum class ClickDiagnosticResult { SUCCESS, FAILED, NOT_TRIED }
 enum class PaymentMethodDiagnostic { CASH, CARD, NOT_FOUND }
 enum class FinalTaxiActionDiagnostic { ACCEPT, REJECT, NONE }
-enum class PriceSourceDiagnostic { EXACT_FARE_ID, FARE_CONTAINER, SCOPED_FALLBACK, NOT_FOUND }
+enum class PriceSourceDiagnostic {
+    EXACT_FARE_ID,
+    FARE_CONTAINER,
+    FRAGMENT_SAME_NODE,
+    FRAGMENT_SIBLING,
+    FARE_KEYWORD,
+    SCOPED_FALLBACK,
+    NOT_FOUND
+}
 
 enum class TaxiScanFailureReason {
     NONE,

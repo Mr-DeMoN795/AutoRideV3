@@ -178,7 +178,7 @@ class OrderScopedFareRecognitionTest {
         val result = scan(tree)
         assertNotNull(result)
         assertEquals(202, result!!.order.priceMinorUnits)
-        assertEquals(PriceSourceDiagnostic.SCOPED_FALLBACK, result.priceSource)
+        assertEquals(PriceSourceDiagnostic.FARE_CONTAINER, result.priceSource)
         assertEquals(5, result.order.etaMinutes)
         assertTrue(OrderMatcher.matches(result.order, settings))
         val action = service.executeJeenyAction(

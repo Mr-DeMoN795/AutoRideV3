@@ -56,7 +56,7 @@ internal object OfferSignalResolver {
         "drop off location", "to location"
     )
     private val currencyLabels = setOf(
-        "jod", "jd", "د.أ", "د.ا", "دينار", "دينار أردني", "jordanian dinar"
+        "jod", "j.o.d", "jd", "د.أ", "د.ا", "دينار", "دينار أردني", "jordanian dinar"
     )
     private const val AMOUNT_PATTERN = "\\d+(?:[.,]\\d{1,2})?"
     private val currencyPattern = currencyLabels

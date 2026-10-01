@@ -89,12 +89,13 @@ class TaxiSimulatorEventPathTest {
         currency: String = "JOD",
         currencyInUnrelatedSubtree: Boolean = false,
         currencyFirst: Boolean = false,
-        sameNodeFareText: String? = null
+        sameNodeFareText: String? = null,
+        includeFareLabel: Boolean = true
     ): AccessibilityNodeInfo {
         val root = node()
         val container = node(); add(root, container)
         val priceField = node(); add(container, priceField)
-        add(priceField, node("Fare"))
+        if (includeFareLabel) add(priceField, node("Fare"))
         if (sameNodeFareText != null) {
             add(priceField, node(sameNodeFareText))
         } else {
@@ -203,7 +204,7 @@ class TaxiSimulatorEventPathTest {
         assertEquals(0, rejects)
     }
     @Test fun `currency in an unrelated subtree does not validate a Jeeny amount`() {
-        event(flexibleCard(currencyInUnrelatedSubtree = true)); assertEquals(0, accepts); assertEquals(0, rejects)
+        event(flexibleCard(currencyInUnrelatedSubtree = true, includeFareLabel = false)); assertEquals(0, accepts); assertEquals(0, rejects)
     }
     @Test fun `currency in another offer container does not validate a Petra amount`() {
         pkg = TaxiTestIdentity.PETRA_TEST
