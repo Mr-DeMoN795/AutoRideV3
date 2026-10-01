@@ -29,6 +29,7 @@ class TaxiSimulatorEventPathTest {
 
     @Before fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        AllSupportedWaitingController.clear()
         prefs.edit().clear().putString(TaxiAppPrefs.KEY_SELECTED_TAXI_APP, TaxiApp.ALL_SUPPORTED.name)
             .putBoolean("is_price_enabled", true).putBoolean("is_price_greater", true)
             .putBoolean("is_price_set", true).putFloat("price_condition", 3f)
@@ -38,7 +39,10 @@ class TaxiSimulatorEventPathTest {
         service.keepAliveStopper = {}
         ProductShellAccessibilityService.isOverlayActiveFlow.value = true
     }
-    @After fun cleanup() { service.onDestroy() }
+    @After fun cleanup() {
+        service.onDestroy()
+        AllSupportedWaitingController.clear()
+    }
 
     private fun node(text: String? = null, id: String? = null): AccessibilityNodeInfo =
         AccessibilityNodeInfo.obtain().apply {
@@ -50,7 +54,12 @@ class TaxiSimulatorEventPathTest {
     private fun add(parent: AccessibilityNodeInfo, child: AccessibilityNodeInfo) {
         shadowOf(parent).addChild(child)
     }
-    private fun card(fare: String? = "3.50", eta: String = "5 minutes", location: String = "University"): AccessibilityNodeInfo {
+    private fun card(
+        fare: String? = "3.50",
+        eta: String = "5 minutes",
+        location: String = "University",
+        acceptClickSucceeds: Boolean = true
+    ): AccessibilityNodeInfo {
         val petra = TaxiTestIdentity.packageName(pkg) == ProductShellAccessibilityService.PETRA_PACKAGE
         val root = node()
         val container = node(id = if (petra) "accept_reject_layout" else null); add(root, container)
@@ -64,7 +73,7 @@ class TaxiSimulatorEventPathTest {
         val reject = node("Reject", "reject_button").apply { isClickable = true }
         add(container, accept); add(container, reject)
         shadowOf(accept).setOnPerformActionListener { action, _ ->
-            if (action == AccessibilityNodeInfo.ACTION_CLICK) { accepts++; true } else false
+            if (action == AccessibilityNodeInfo.ACTION_CLICK && acceptClickSucceeds) { accepts++; true } else false
         }
         shadowOf(reject).setOnPerformActionListener { action, _ ->
             if (action == AccessibilityNodeInfo.ACTION_CLICK) { rejects++; true } else false
@@ -156,6 +165,56 @@ class TaxiSimulatorEventPathTest {
     }
     @Test fun `same order update does not create a second accept`() {
         event(card()); event(card()); assertEquals(1, accepts)
+    }
+    @Test fun `accept dispatched but unconfirmed does not enter waiting`() {
+        event(card())
+        assertEquals(1, accepts)
+        assertFalse(AllSupportedWaitingController.current.isWaiting)
+    }
+    @Test fun `failed accept does not enter waiting`() {
+        event(card(acceptClickSucceeds = false))
+        assertEquals(0, accepts)
+        assertFalse(AllSupportedWaitingController.current.isWaiting)
+    }
+    @Test fun `reject does not enter waiting`() {
+        prefs.edit().putBoolean("reject_order_with_x", true).commit()
+        event(card(fare = "1.00"))
+        assertEquals(1, rejects)
+        assertFalse(AllSupportedWaitingController.current.isWaiting)
+    }
+    @Test fun `waiting after Jeeny blocks new Jeeny and Petra offers`() {
+        AllSupportedWaitingController.enter(AcceptedTaxiProvider.JEENY, "accepted")
+        event(card())
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card())
+        assertEquals(0, accepts)
+        assertEquals(0, rejects)
+    }
+    @Test fun `waiting after Petra blocks new Petra and Jeeny offers`() {
+        AllSupportedWaitingController.enter(AcceptedTaxiProvider.PETRA, "accepted")
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card())
+        pkg = TaxiTestIdentity.JEENY_TEST
+        event(card())
+        assertEquals(0, accepts)
+        assertEquals(0, rejects)
+    }
+    @Test fun `Continue resumes Jeeny scanning without RUN`() {
+        AllSupportedWaitingController.enter(AcceptedTaxiProvider.PETRA, "accepted")
+        event(card())
+        AllSupportedWaitingController.clear()
+        event(card())
+        assertEquals(1, accepts)
+        assertTrue(ProductShellAccessibilityService.isOverlayActiveFlow.value)
+    }
+    @Test fun `Continue resumes Petra scanning without RUN`() {
+        AllSupportedWaitingController.enter(AcceptedTaxiProvider.JEENY, "accepted")
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card())
+        AllSupportedWaitingController.clear()
+        event(card())
+        assertEquals(1, accepts)
+        assertTrue(ProductShellAccessibilityService.isOverlayActiveFlow.value)
     }
     @Test fun `STOP blocks all real and external test package event processing`() {
         service.onStartCommand(android.content.Intent().setAction(ProductShellAccessibilityService.ACTION_STOP_OVERLAY), 0, 1)

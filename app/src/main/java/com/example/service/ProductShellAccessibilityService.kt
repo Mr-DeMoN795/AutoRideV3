@@ -76,6 +76,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     internal fun clearAllTransientState() {
+        AllSupportedWaitingController.clear()
         pendingJeenyAction = null
         expiredJeenyAcceptFingerprint = null
         activeBlockedOrderFingerprint = null
@@ -141,6 +142,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             // Fail-open
         }
 
+        if (AllSupportedWaitingController.current.isWaiting) return
         if (!isOverlayActive) return
 
         val settings = currentSettings
@@ -174,6 +176,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
         getSource: () -> AccessibilityNodeInfo? = { event?.source }
     ): Boolean {
+        if (AllSupportedWaitingController.current.isWaiting) return false
         if (pendingJeenyAction != null) {
             handleJeenyPendingAccept(event, settings, nowMs, getRoot, getWindows, getChildren, getParent)
             return false
@@ -204,6 +207,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
         dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): PetraScanResult? {
+        if (AllSupportedWaitingController.current.isWaiting) return null
         if (pendingPetraAccept != null) {
             handlePetraPendingAccept(
                 event = event,
@@ -255,6 +259,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
         dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): PetraScanResult {
+        if (AllSupportedWaitingController.current.isWaiting) return result
         if (result.blocked) {
             return result
         }
@@ -305,6 +310,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
         dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): Boolean {
+        if (AllSupportedWaitingController.current.isWaiting) return false
         val target = result.acceptNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
         if (TaxiTestIdentity.packageName(target.packageName?.toString()) != PETRA_PACKAGE) return false
@@ -430,6 +436,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
         dispatchGestureAction: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): Boolean {
+        if (AllSupportedWaitingController.current.isWaiting) return false
         val target = result.rejectNode ?: return false
         if (result.order.provider != Provider.PETRA) return false
         if (TaxiTestIdentity.packageName(target.packageName?.toString()) != PETRA_PACKAGE) return false
@@ -816,6 +823,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         confirmedAtMs: Long,
         dispatchedAtMs: Long
     ) {
+        enterAllSupportedWaitingMode(AcceptedTaxiProvider.PETRA, orderFingerprint)
         currentPetraPostAcceptToken++
         val token = currentPetraPostAcceptToken
         isPetraPostAcceptSoundExecuted = false
@@ -1877,6 +1885,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         settings: SettingsSnapshot,
         nowMs: Long
     ) {
+        if (AllSupportedWaitingController.current.isWaiting) return
         if (result.blockedMatch != null) {
             val currentOrderFingerprint = buildJeenyOrderFingerprint(result.order)
             if (activeBlockedOrderFingerprint != currentOrderFingerprint) {
@@ -2021,6 +2030,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         confirmedAtMs: Long,
         dispatchedAtMs: Long = confirmedAtMs
     ) {
+        enterAllSupportedWaitingMode(AcceptedTaxiProvider.JEENY, orderKey)
         currentPostAcceptToken++
         val token = currentPostAcceptToken
         isPostAcceptSoundExecuted = false
@@ -2567,6 +2577,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
         dispatchGestureAction: (AccessibilityNodeInfo, JeenyActionType) -> Boolean = { node, type -> performGestureClick(node, type) }
     ): ActionDispatchResult {
+        if (AllSupportedWaitingController.current.isWaiting) return ActionDispatchResult.FAILED
         if (target == null || !isDescendantOf(target, orderContainer, getParent)) {
             return ActionDispatchResult.FAILED
         }
@@ -2608,6 +2619,22 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         return ActionDispatchResult.FAILED
+    }
+
+    private fun enterAllSupportedWaitingMode(
+        provider: AcceptedTaxiProvider,
+        orderFingerprint: String
+    ) {
+        val selectedTaxi = try {
+            TaxiAppPrefs.read(applicationContext)
+        } catch (_: Throwable) {
+            return
+        }
+        if (selectedTaxi != TaxiApp.ALL_SUPPORTED) return
+        if (AllSupportedWaitingController.enter(provider, orderFingerprint)) {
+            pendingJeenyAction = null
+            pendingPetraAccept = null
+        }
     }
 
     internal data class PendingJeenyAction(

@@ -53,6 +53,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.account.PublicAccountId
 import com.example.service.ProductShellAccessibilityService
+import com.example.service.AllSupportedWaitingController
 import com.example.service.KeepAliveService
 import com.example.service.FirebaseManager
 import com.example.service.DeviceManager
@@ -73,6 +74,7 @@ import com.example.service.TaxiApp
 import com.example.service.TaxiAppPrefs
 import com.example.settings.RejectSettings
 import com.example.ui.AutoRideHomeScreen
+import com.example.ui.AllSupportedWaitingDialog
 import com.example.ui.AutoRideOptionsScreen
 import com.example.ui.AutoRideProfileScreen
 import com.example.ui.BlockedLocationsDraftDialog
@@ -1293,6 +1295,7 @@ fun AutoClickerDashboard(
     var showOverlayNativeDialog by remember { mutableStateOf(false) }
     var showAccessibilityNativeDialog by remember { mutableStateOf(false) }
     val isOverlayActiveState by ProductShellAccessibilityService.isOverlayActiveFlow.collectAsState()
+    val allSupportedWaitingState by AllSupportedWaitingController.state.collectAsState()
 
     // Check permissions on resume and repair KeepAlive only for an already-active RUN session.
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
@@ -1470,6 +1473,15 @@ fun AutoClickerDashboard(
                 },
                 onOrderConditions = { showConditionsDialog = true },
                 onBlockedLocations = { showBlockedLocationsDialog = true }
+            )
+        }
+
+        val waitingProvider = allSupportedWaitingState.acceptedProvider
+        if (allSupportedWaitingState.isWaiting && waitingProvider != null) {
+            AllSupportedWaitingDialog(
+                isArabic = appLanguage == "ar",
+                provider = waitingProvider,
+                onContinue = { AllSupportedWaitingController.clear() }
             )
         }
 
