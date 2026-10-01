@@ -9,6 +9,10 @@ class TaxiTestIdentityTest {
     @Test fun `debug aliases preserve real provider identities`() {
         assertEquals(ProductShellAccessibilityService.JEENY_PACKAGE, TaxiTestIdentity.packageName("com.example.mocktaxi", true))
         assertEquals(ProductShellAccessibilityService.PETRA_PACKAGE, TaxiTestIdentity.packageName("com.aistudio.petraride.kapzmv", true))
+        assertEquals(ProductShellAccessibilityService.JEENY_PACKAGE,
+            TaxiTestIdentity.packageName(ProductShellAccessibilityService.JEENY_PACKAGE, true))
+        assertEquals(ProductShellAccessibilityService.PETRA_PACKAGE,
+            TaxiTestIdentity.packageName(ProductShellAccessibilityService.PETRA_PACKAGE, true))
         assertEquals("com.other.app", TaxiTestIdentity.packageName("com.other.app", true))
         assertNull(TaxiTestIdentity.packageName(null, true))
     }
@@ -19,10 +23,14 @@ class TaxiTestIdentityTest {
         }
     }
     @Test fun `Petra debug resource IDs preserve all semantic names`() {
+        assertEquals(ProductShellAccessibilityService.ID_PETRA_ACCEPT_BUTTON,
+            TaxiTestIdentity.resourceId("com.aistudio.petraride.kapzmv:id/accept_button", true))
         assertEquals(ProductShellAccessibilityService.ID_PETRA_ACCEPT_REJECT_LAYOUT,
             TaxiTestIdentity.resourceId("com.aistudio.petraride.kapzmv:id/accept_reject_layout", true))
         assertEquals(ProductShellAccessibilityService.ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON,
             TaxiTestIdentity.resourceId("com.aistudio.petraride.kapzmv:id/navigate_with_google_button", true))
+        assertEquals("com.PetraRide_Captain:id/mixed_CASE__suffix_42",
+            TaxiTestIdentity.resourceId("com.aistudio.petraride.kapzmv:id/mixed_CASE__suffix_42", true))
         assertEquals("other:id/accept_button", TaxiTestIdentity.resourceId("other:id/accept_button", true))
     }
     @Test fun `release and debug accessibility filters are separated`() {
@@ -30,6 +38,7 @@ class TaxiTestIdentityTest {
         val debug = File("src/debug/res/xml/accessibility_service_config.xml").readText()
         assertTrue(release.contains("android:packageNames=\"me.com.easytaxista,com.PetraRide_Captain\""))
         assertFalse(release.contains("com.example.mock"))
+        assertFalse(release.contains("com.aistudio.petraride.kapzmv"))
         assertTrue(debug.contains("me.com.easytaxista,com.PetraRide_Captain,com.example.mocktaxi,com.aistudio.petraride.kapzmv"))
     }
     @Test fun `frozen service source is unchanged after removing the explicitly allowed wiring edits`() {
