@@ -32,10 +32,20 @@ class OfferSignalResolverTest {
     }
 
     @Test fun `same-node currency-backed amounts are price signals`() {
-        assertEquals(OfferSignal.PRICE, resolveText("12.50 JOD"))
-        assertEquals(OfferSignal.PRICE, resolveText("12.50 JD"))
-        assertEquals(OfferSignal.PRICE, resolveText("12.50 د.أ"))
-        assertEquals(OfferSignal.PRICE, resolveText("7,25 د.ا"))
+        for (raw in listOf(
+            "1.95 JOD", "JOD 1.95",
+            "1.95 JD", "JD 1.95",
+            "1.95 د.أ", "د.أ 1.95",
+            "1.95 د.ا", "د.ا 1.95",
+            "1.95 دينار", "دينار 1.95",
+            "1.95 دينار أردني", "دينار أردني 1.95",
+            "1.95 Jordanian Dinar", "Jordanian Dinar 1.95",
+            "١٫٩٥ د.أ", "د.أ ١٫٩٥",
+            "١,٩٥ JOD", "JOD ١,٩٥"
+        )) {
+            assertEquals("Expected PRICE for $raw", OfferSignal.PRICE, resolveText(raw))
+            assertEquals("Expected 195 minor units for $raw", 195, ProductShellAccessibilityService.parsePriceMinorUnits(raw))
+        }
     }
 
     @Test fun `currency labels are exact and token safe`() {
@@ -43,14 +53,21 @@ class OfferSignalResolverTest {
             assertEquals(OfferSignal.CURRENCY, resolveText(currency))
         }
         assertEquals(OfferSignal.UNKNOWN, resolveText("JODAN STREET"))
+        assertEquals(OfferSignal.UNKNOWN, resolveText("JODAN STREET 1.95"))
+        assertEquals(OfferSignal.UNKNOWN, resolveText("MYJDAPP 1.95"))
     }
 
     @Test fun `prose numbers ETA distance and arbitrary numbers are not flexible prices`() {
-        for (raw in listOf("Building 12", "Street 20", "Gate 5", "Apartment 7", "Order 123", "12 km")) {
+        for (raw in listOf(
+            "Building 12", "Street 20", "Gate 5", "Apartment 7", "Order 123",
+            "Phone 0791234567", "1.8 km", "1.8 كم", "يبعد 1.8 كم"
+        )) {
             assertEquals(OfferSignal.UNKNOWN, resolveText(raw))
             assertEquals(false, OfferSignalResolver.isStandaloneAmount(raw))
         }
         assertEquals(OfferSignal.ETA, resolveText("5 minutes"))
+        assertEquals(OfferSignal.ETA, resolveText("يبعد 6 دقائق"))
+        assertEquals(6, ProductShellAccessibilityService.parseEtaMinutes("يبعد 6 دقائق"))
         assertEquals(false, OfferSignalResolver.isStandaloneAmount("5 minutes"))
         assertEquals(OfferSignal.UNKNOWN, resolveText("12.50"))
         assertEquals(true, OfferSignalResolver.isStandaloneAmount("12.50"))

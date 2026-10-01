@@ -58,18 +58,22 @@ class TaxiSimulatorEventPathTest {
         fare: String? = "3.50",
         eta: String = "5 minutes",
         location: String = "University",
-        acceptClickSucceeds: Boolean = true
+        acceptClickSucceeds: Boolean = true,
+        jeenyFareText: String? = null,
+        jeenyAcceptText: String = "Accept offer"
     ): AccessibilityNodeInfo {
         val petra = TaxiTestIdentity.packageName(pkg) == ProductShellAccessibilityService.PETRA_PACKAGE
         val root = node()
         val container = node(id = if (petra) "accept_reject_layout" else null); add(root, container)
-        fare?.let { add(container, node(if (petra) it else "Estimated fare $it JOD", if (petra) "estimated_trip_price" else null)) }
+        fare?.let {
+            add(container, node(if (petra) it else jeenyFareText ?: "Estimated fare $it JOD", if (petra) "estimated_trip_price" else null))
+        }
         add(container, node(eta, if (petra) "estimated_time_to_pick_up" else null))
         val locations = node(id = if (petra) "location_details_card_view" else null); add(container, locations)
         val pickup = node(location, if (petra) "pick_up_location_title_text" else null)
         if (!petra) add(locations, node().apply { contentDescription = "pick up icon" })
         add(locations, pickup)
-        val accept = node(if (petra) "Accept" else "Accept offer", "accept_button").apply { isClickable = true }
+        val accept = node(if (petra) "Accept" else jeenyAcceptText, "accept_button").apply { isClickable = true }
         val reject = node("Reject", "reject_button").apply { isClickable = true }
         add(container, accept); add(container, reject)
         shadowOf(accept).setOnPerformActionListener { action, _ ->
@@ -83,17 +87,24 @@ class TaxiSimulatorEventPathTest {
     private fun flexibleCard(
         fare: String = "3.50",
         currency: String = "JOD",
-        currencyInUnrelatedSubtree: Boolean = false
+        currencyInUnrelatedSubtree: Boolean = false,
+        currencyFirst: Boolean = false,
+        sameNodeFareText: String? = null
     ): AccessibilityNodeInfo {
         val root = node()
         val container = node(); add(root, container)
         val priceField = node(); add(container, priceField)
         add(priceField, node("Fare"))
-        add(priceField, node(fare))
-        if (currencyInUnrelatedSubtree) {
-            val unrelated = node(); add(container, unrelated); add(unrelated, node(currency))
+        if (sameNodeFareText != null) {
+            add(priceField, node(sameNodeFareText))
         } else {
-            add(priceField, node(currency))
+            if (currencyFirst && !currencyInUnrelatedSubtree) add(priceField, node(currency))
+            add(priceField, node(fare))
+            if (currencyInUnrelatedSubtree) {
+                val unrelated = node(); add(container, unrelated); add(unrelated, node(currency))
+            } else if (!currencyFirst) {
+                add(priceField, node(currency))
+            }
         }
         add(container, node("5 minutes", "pickup_time"))
         val accept = node(id = "btn_accept").apply { isClickable = true }
@@ -113,6 +124,9 @@ class TaxiSimulatorEventPathTest {
         event.packageName = pkg
         service.onAccessibilityEvent(event)
     }
+    private fun useOneJodNineMinuteConditions() {
+        prefs.edit().putFloat("price_condition", 1f).putInt("time_condition", 9).commit()
+    }
 
     @Test fun `Jeeny simulator event reaches real accept action`() {
         event(card()); assertEquals(1, accepts); assertEquals(0, rejects)
@@ -124,13 +138,69 @@ class TaxiSimulatorEventPathTest {
     @Test fun `Jeeny semantic aliases still use the real Jeeny event path`() {
         event(flexibleCard()); assertEquals(1, accepts); assertEquals(0, rejects)
     }
+    @Test fun `currency sibling order is irrelevant in the real shared scanner`() {
+        useOneJodNineMinuteConditions()
+        event(flexibleCard(fare = "1.95", currencyFirst = true))
+        assertEquals(1, accepts)
+        assertEquals(0, rejects)
+    }
     @Test fun `Petra semantic aliases still use the real Petra event path`() {
         pkg = TaxiTestIdentity.PETRA_TEST
         event(flexibleCard()); assertEquals(1, accepts); assertEquals(0, rejects)
     }
+    @Test fun `Petra flexible currency-first same-node fare reaches Accept`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        useOneJodNineMinuteConditions()
+        event(flexibleCard(sameNodeFareText = "JOD 1.95"))
+        assertEquals(1, accepts)
+    }
+    @Test fun `Petra flexible amount-first same-node fare reaches Accept`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        useOneJodNineMinuteConditions()
+        event(flexibleCard(sameNodeFareText = "1.95 JOD"))
+        assertEquals(1, accepts)
+    }
     @Test fun `Arabic sibling currency validates Petra amount in the real scanner`() {
         pkg = TaxiTestIdentity.PETRA_TEST
         event(flexibleCard(currency = "د.أ")); assertEquals(1, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `real Jeeny currency-first Arabic offer reaches matching Accept`() {
+        pkg = ProductShellAccessibilityService.JEENY_PACKAGE
+        useOneJodNineMinuteConditions()
+        event(card(
+            fare = "1.95",
+            eta = "يبعد 6 دقائق",
+            jeenyFareText = "JOD 1.95",
+            jeenyAcceptText = "قبول العرض"
+        ))
+        assertEquals(195, ProductShellAccessibilityService.parsePriceMinorUnits("JOD 1.95"))
+        assertEquals(6, ProductShellAccessibilityService.parseEtaMinutes("يبعد 6 دقائق"))
+        assertEquals(1, accepts)
+    }
+    @Test fun `second real Jeeny currency-first fare reaches matching Accept`() {
+        pkg = ProductShellAccessibilityService.JEENY_PACKAGE
+        useOneJodNineMinuteConditions()
+        event(card(fare = "1.83", eta = "يبعد 2 دقائق", jeenyFareText = "JOD 1.83"))
+        assertEquals(183, ProductShellAccessibilityService.parsePriceMinorUnits("JOD 1.83"))
+        assertEquals(1, accepts)
+    }
+    @Test fun `real Jeeny amount-first fare behaves identically`() {
+        pkg = ProductShellAccessibilityService.JEENY_PACKAGE
+        useOneJodNineMinuteConditions()
+        event(card(fare = "1.95", eta = "يبعد 6 دقائق", jeenyFareText = "1.95 JOD"))
+        assertEquals(1, accepts)
+    }
+    @Test fun `real Petra exact price id remains authoritative`() {
+        pkg = ProductShellAccessibilityService.PETRA_PACKAGE
+        useOneJodNineMinuteConditions()
+        event(card(fare = "1.95", eta = "6 minutes"))
+        assertEquals(1, accepts)
+    }
+    @Test fun `unrelated package remains rejected at the exact package gate`() {
+        pkg = "com.example.unrelated"
+        event(card())
+        assertEquals(0, accepts)
+        assertEquals(0, rejects)
     }
     @Test fun `currency in an unrelated subtree does not validate a Jeeny amount`() {
         event(flexibleCard(currencyInUnrelatedSubtree = true)); assertEquals(0, accepts); assertEquals(0, rejects)

@@ -58,9 +58,13 @@ internal object OfferSignalResolver {
     private val currencyLabels = setOf(
         "jod", "jd", "د.أ", "د.ا", "دينار", "دينار أردني", "jordanian dinar"
     )
-    private val standaloneAmountRegex = Regex("^\\d+(?:[.,]\\d{1,2})?$")
+    private const val AMOUNT_PATTERN = "\\d+(?:[.,]\\d{1,2})?"
+    private val currencyPattern = currencyLabels
+        .sortedByDescending(String::length)
+        .joinToString("|") { Regex.escape(it) }
+    private val standaloneAmountRegex = Regex("^$AMOUNT_PATTERN$")
     private val currencyBackedAmountRegex = Regex(
-        "^\\d+(?:[.,]\\d{1,2})?\\s*(?:jod|jd|د\\.أ|د\\.ا|دينار|دينار أردني|jordanian dinar)$",
+        "^(?:$AMOUNT_PATTERN\\s*(?:$currencyPattern)|(?:$currencyPattern)\\s*$AMOUNT_PATTERN)$",
         RegexOption.IGNORE_CASE
     )
 
