@@ -5,7 +5,7 @@ import com.example.BuildConfig
 /** Only debug builds recognize simulator identities; real package checks retain their semantics. */
 internal object TaxiTestIdentity {
     const val JEENY_TEST = "com.example.mocktaxi"
-    const val PETRA_TEST = "com.example.mockpetra"
+    const val PETRA_TEST = "com.aistudio.petraride.kapzmv"
 
     fun packageName(raw: String?, debug: Boolean = BuildConfig.DEBUG): String? {
         if (!debug) return raw

@@ -28,6 +28,8 @@ class UiRuntimeWiringTest {
     private lateinit var context: Context
     private lateinit var service: ProductShellAccessibilityService
     private val prefs get() = context.getSharedPreferences("taxi_clicker_prefs", 0)
+    private var keepAliveStarts = 0
+    private var keepAliveStops = 0
 
     @Before fun setup() {
         context = ApplicationProvider.getApplicationContext()
@@ -35,8 +37,17 @@ class UiRuntimeWiringTest {
         ProductShellAccessibilityService.isOverlayActiveFlow.value = false
         ProductShellAccessibilityService::class.java.getDeclaredField("isServiceRunning").apply { isAccessible = true }.setBoolean(null, false)
         service = Robolectric.buildService(ProductShellAccessibilityService::class.java).create().get()
-        service.keepAliveStarter = {}
-        service.keepAliveStopper = {}
+        keepAliveStarts = 0
+        keepAliveStops = 0
+        KeepAliveService.isKeepAliveRunning = false
+        service.keepAliveStarter = {
+            keepAliveStarts++
+            KeepAliveService.isKeepAliveRunning = true
+        }
+        service.keepAliveStopper = {
+            keepAliveStops++
+            KeepAliveService.isKeepAliveRunning = false
+        }
         service.onServiceConnected()
     }
 
@@ -59,22 +70,28 @@ class UiRuntimeWiringTest {
         command(ProductShellAccessibilityService.ACTION_START_OVERLAY)
         assertFalse(ProductShellAccessibilityService.isOverlayActiveFlow.value)
         assertFalse(overlay().isBubbleAttached())
+        assertEquals(0, keepAliveStarts)
     }
     @Test fun `start without connected accessibility service cannot publish active state`() {
         ProductShellAccessibilityService::class.java.getDeclaredField("isServiceRunning").apply { isAccessible = true }.setBoolean(null, false)
         start()
         assertFalse(ProductShellAccessibilityService.isOverlayActiveFlow.value)
+        assertEquals(0, keepAliveStarts)
     }
     @Test fun `start publishes only the attached bubble state`() {
         start()
         assertTrue(overlay().isBubbleAttached())
         assertTrue(ProductShellAccessibilityService.isOverlayActiveFlow.value)
+        assertEquals(1, keepAliveStarts)
+        assertTrue(KeepAliveService.isKeepAliveRunning)
     }
     @Test fun `stop removes bubble and retains accessibility connection and settings`() {
         prefs.edit().putInt("time_condition", 7).commit()
         start(); command(ProductShellAccessibilityService.ACTION_STOP_OVERLAY)
         assertFalse(overlay().isBubbleAttached())
         assertFalse(ProductShellAccessibilityService.isOverlayActiveFlow.value)
+        assertFalse(KeepAliveService.isKeepAliveRunning)
+        assertEquals(1, keepAliveStops)
         assertTrue(ProductShellAccessibilityService.isServiceRunning)
         assertEquals(7, prefs.getInt("time_condition", 0))
     }
@@ -85,6 +102,8 @@ class UiRuntimeWiringTest {
         assertTrue(view.getChildAt(view.childCount - 1).performClick()); idle()
         assertFalse(ProductShellAccessibilityService.isOverlayActiveFlow.value)
         assertFalse(overlay().isBubbleAttached())
+        assertFalse(KeepAliveService.isKeepAliveRunning)
+        assertEquals(1, keepAliveStops)
         start(); command(ProductShellAccessibilityService.ACTION_STOP_OVERLAY)
         assertFalse(ProductShellAccessibilityService.isOverlayActiveFlow.value)
     }
@@ -96,6 +115,22 @@ class UiRuntimeWiringTest {
         assertSame(first, f.get(old))
         assertTrue(first.isAttachedToWindow)
         assertTrue(overlay().isBubbleAttached())
+    }
+    @Test fun `RUN STOP RUN STOP restarts and fully stops runtime without stale state`() {
+        repeat(2) {
+            start()
+            assertTrue(ProductShellAccessibilityService.isOverlayActiveFlow.value)
+            assertTrue(KeepAliveService.isKeepAliveRunning)
+            assertTrue(overlay().isBubbleAttached())
+
+            command(ProductShellAccessibilityService.ACTION_STOP_OVERLAY)
+            assertFalse(ProductShellAccessibilityService.isOverlayActiveFlow.value)
+            assertFalse(KeepAliveService.isKeepAliveRunning)
+            assertFalse(overlay().isBubbleAttached())
+        }
+        assertEquals(2, keepAliveStarts)
+        assertEquals(2, keepAliveStops)
+        assertTrue(ProductShellAccessibilityService.isServiceRunning)
     }
     @Test fun `stop clears pending actions and duplicate keys`() {
         service.activeBlockedOrderFingerprint = "old-jeeny"

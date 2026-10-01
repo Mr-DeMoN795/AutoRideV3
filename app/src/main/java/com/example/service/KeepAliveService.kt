@@ -15,7 +15,7 @@ import com.example.R
 
 /**
  * Isolated minimal foreground service to improve AutoRide process/background survival
- * while the user-enabled AccessibilityService is active.
+ * while the user has an active AutoRide RUN session.
  *
  * KeepAliveService is completely decoupled from the automation engine and must never be a dependency
  * for order scanning, parsing, matching, accept, reject, sound, or navigation.
@@ -39,6 +39,17 @@ class KeepAliveService : Service() {
     override fun onDestroy() {
         isKeepAliveRunning = false
         isPromotedToForeground = false
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {
+            // Best-effort teardown must never prevent service destruction.
+        }
         super.onDestroy()
     }
 

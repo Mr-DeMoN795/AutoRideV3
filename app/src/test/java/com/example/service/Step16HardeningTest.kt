@@ -3,6 +3,7 @@ package com.example.service
 import android.app.Service
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.shouldEnsureKeepAliveForActiveSession
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,6 +47,7 @@ class Step16HardeningTest {
         context = ApplicationProvider.getApplicationContext()
         ServiceHealth.reset()
         KeepAliveService.isKeepAliveRunning = false
+        ProductShellAccessibilityService.isOverlayActiveFlow.value = false
         setAccessibilityServiceRunning(false)
     }
 
@@ -53,6 +55,7 @@ class Step16HardeningTest {
     fun tearDown() {
         ServiceHealth.reset()
         KeepAliveService.isKeepAliveRunning = false
+        ProductShellAccessibilityService.isOverlayActiveFlow.value = false
         setAccessibilityServiceRunning(false)
     }
 
@@ -156,12 +159,15 @@ class Step16HardeningTest {
     }
 
     @Test
-    fun `6 Activity ON_START retries when ProductShellAccessibilityService isServiceRunning is true and KeepAlive is false`() {
-        setAccessibilityServiceRunning(true)
+    fun `6 Activity ON_START retries only when AutoRide session is active and KeepAlive is false`() {
+        ProductShellAccessibilityService.isOverlayActiveFlow.value = true
         KeepAliveService.isKeepAliveRunning = false
         var retryTriggered = false
 
-        if (ProductShellAccessibilityService.isServiceRunning && !KeepAliveService.isKeepAliveRunning) {
+        if (shouldEnsureKeepAliveForActiveSession(
+                ProductShellAccessibilityService.isOverlayActiveFlow.value,
+                KeepAliveService.isKeepAliveRunning
+            )) {
             try {
                 retryTriggered = true
                 KeepAliveService.start(context)
@@ -172,12 +178,16 @@ class Step16HardeningTest {
     }
 
     @Test
-    fun `7 no retry when AccessibilityService is not actually running`() {
-        setAccessibilityServiceRunning(false)
+    fun `7 no retry when Accessibility is connected but AutoRide is stopped`() {
+        setAccessibilityServiceRunning(true)
+        ProductShellAccessibilityService.isOverlayActiveFlow.value = false
         KeepAliveService.isKeepAliveRunning = false
         var retryTriggered = false
 
-        if (ProductShellAccessibilityService.isServiceRunning && !KeepAliveService.isKeepAliveRunning) {
+        if (shouldEnsureKeepAliveForActiveSession(
+                ProductShellAccessibilityService.isOverlayActiveFlow.value,
+                KeepAliveService.isKeepAliveRunning
+            )) {
             retryTriggered = true
         }
 
@@ -186,11 +196,14 @@ class Step16HardeningTest {
 
     @Test
     fun `8 no retry when KeepAlive is already running`() {
-        setAccessibilityServiceRunning(true)
+        ProductShellAccessibilityService.isOverlayActiveFlow.value = true
         KeepAliveService.isKeepAliveRunning = true
         var retryTriggered = false
 
-        if (ProductShellAccessibilityService.isServiceRunning && !KeepAliveService.isKeepAliveRunning) {
+        if (shouldEnsureKeepAliveForActiveSession(
+                ProductShellAccessibilityService.isOverlayActiveFlow.value,
+                KeepAliveService.isKeepAliveRunning
+            )) {
             retryTriggered = true
         }
 
@@ -201,7 +214,7 @@ class Step16HardeningTest {
     fun `9 retry failure remains fail-open`() {
         var completed = false
         try {
-            if (true && !KeepAliveService.isKeepAliveRunning) {
+            if (shouldEnsureKeepAliveForActiveSession(true, KeepAliveService.isKeepAliveRunning)) {
                 try {
                     throw IllegalStateException("Background start disallowed")
                 } catch (_: Throwable) {
@@ -216,13 +229,14 @@ class Step16HardeningTest {
     }
 
     @Test
-    fun `10 Activity source code uses ProductShellAccessibilityService isServiceRunning for retry`() {
+    fun `10 Activity source code uses canonical active session state for retry`() {
         val file = getSourceFile("src/main/java/com/example/MainActivity.kt")
         val content = file.readText()
         assertTrue(
-            "MainActivity must check ProductShellAccessibilityService.isServiceRunning",
-            content.contains("ProductShellAccessibilityService.isServiceRunning && !KeepAliveService.isKeepAliveRunning")
+            "MainActivity must check ProductShellAccessibilityService.isOverlayActiveFlow",
+            content.contains("ProductShellAccessibilityService.isOverlayActiveFlow.value")
         )
+        assertFalse(content.contains("ProductShellAccessibilityService.isServiceRunning && !KeepAliveService.isKeepAliveRunning"))
     }
 
     @Test

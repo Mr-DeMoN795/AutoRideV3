@@ -93,6 +93,9 @@ internal fun routeRunToggle(isActive: Boolean, stop: () -> Unit, start: () -> Un
     if (isActive) stop() else start()
 }
 
+internal fun shouldEnsureKeepAliveForActiveSession(isActive: Boolean, keepAliveRunning: Boolean): Boolean =
+    isActive && !keepAliveRunning
+
 class MainActivity : ComponentActivity() {
 
     private var killSwitchListener: com.google.firebase.firestore.ListenerRegistration? = null
@@ -1291,10 +1294,13 @@ fun AutoClickerDashboard(
     var showAccessibilityNativeDialog by remember { mutableStateOf(false) }
     val isOverlayActiveState by ProductShellAccessibilityService.isOverlayActiveFlow.collectAsState()
 
-    // Check permissions on screen resume / lifecycle start
+    // Check permissions on resume and repair KeepAlive only for an already-active RUN session.
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.checkPermissions(context)
-        if (ProductShellAccessibilityService.isServiceRunning && !KeepAliveService.isKeepAliveRunning) {
+        if (shouldEnsureKeepAliveForActiveSession(
+                ProductShellAccessibilityService.isOverlayActiveFlow.value,
+                KeepAliveService.isKeepAliveRunning
+            )) {
             try {
                 KeepAliveService.start(context)
             } catch (_: Throwable) {

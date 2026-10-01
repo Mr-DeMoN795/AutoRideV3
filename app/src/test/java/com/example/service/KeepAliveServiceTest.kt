@@ -31,14 +31,14 @@ class KeepAliveServiceTest {
     }
 
     @Test
-    fun `1 onServiceConnected requests KeepAlive startup`() {
+    fun `1 onServiceConnected alone does not request KeepAlive startup`() {
         val service = ProductShellAccessibilityService()
         var startupRequested = 0
         service.keepAliveStarter = { startupRequested++ }
 
         service.onServiceConnected()
 
-        assertEquals(1, startupRequested)
+        assertEquals(0, startupRequested)
         assertTrue(ProductShellAccessibilityService.isServiceRunning)
     }
 
@@ -55,12 +55,12 @@ class KeepAliveServiceTest {
     }
 
     @Test
-    fun `3 KeepAlive startup failure is fail-open`() {
+    fun `3 explicit RUN KeepAlive startup failure is fail-open`() {
         val service = ProductShellAccessibilityService()
         service.keepAliveStarter = { throw RuntimeException("Simulated unexpected startup crash") }
 
         // Must not throw or crash
-        service.onServiceConnected()
+        service.requestKeepAliveStart()
 
         assertTrue(ProductShellAccessibilityService.isServiceRunning)
     }
@@ -245,5 +245,18 @@ class KeepAliveServiceTest {
             "FOREGROUND_SERVICE_SPECIAL_USE permission must be requested",
             permissions.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE")
         )
+    }
+
+    @Test
+    fun `14 service destruction clears running state and foreground notification`() {
+        val controller = Robolectric.buildService(KeepAliveService::class.java).create()
+        val notificationManager = context.getSystemService(NotificationManager::class.java)
+        assertTrue(KeepAliveService.isKeepAliveRunning)
+        assertTrue(shadowOf(notificationManager).allNotifications.isNotEmpty())
+
+        controller.destroy()
+
+        assertFalse(KeepAliveService.isKeepAliveRunning)
+        assertTrue(shadowOf(notificationManager).allNotifications.isEmpty())
     }
 }

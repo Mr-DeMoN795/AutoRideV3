@@ -90,8 +90,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
     override fun onCreate() {
         super.onCreate()
-        overlayController = OverlayController(this, ::stopOverlay) { attached ->
-            isOverlayActive = attached
+        overlayController = OverlayController(this, ::fullStopAutoRide) { attached ->
+            if (attached) {
+                isOverlayActive = true
+            } else if (isOverlayActive) {
+                fullStopAutoRide()
+            } else {
+                isOverlayActive = false
+            }
         }
         automationPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         currentSettings = buildSettingsSnapshot()
@@ -108,13 +114,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {
             // Fail-open
         }
-        requestKeepAliveStart()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_OVERLAY -> showOverlay()
-            ACTION_STOP_OVERLAY -> stopOverlay()
+            ACTION_STOP_OVERLAY -> fullStopAutoRide()
         }
         return START_NOT_STICKY
     }
@@ -1672,16 +1677,22 @@ class ProductShellAccessibilityService : AccessibilityService() {
         // only promote to true here when attachment is already observable; never overwrite a
         // synchronous/asynchronous true callback with a false post-addView snapshot.
         isOverlayActive = false
-        overlayController.showBubble()
+        requestKeepAliveStart()
+        val bubbleOwned = overlayController.showBubble()
         if (overlayController.isBubbleAttached()) {
             isOverlayActive = true
         }
+        if (!bubbleOwned) {
+            requestKeepAliveStop()
+        }
     }
 
-    private fun stopOverlay() {
+    private fun fullStopAutoRide() {
+        // Close the automation gate first so no event can enter scanner/action work during teardown.
+        isOverlayActive = false
         clearAllTransientState()
         if (::overlayController.isInitialized) overlayController.removeWindows()
-        isOverlayActive = false
+        requestKeepAliveStop()
     }
 
     internal var activeBlockedOrderFingerprint: String? = null

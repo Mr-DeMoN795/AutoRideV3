@@ -51,7 +51,7 @@ class TaxiSimulatorEventPathTest {
         shadowOf(parent).addChild(child)
     }
     private fun card(fare: String? = "3.50", eta: String = "5 minutes", location: String = "University"): AccessibilityNodeInfo {
-        val petra = pkg == TaxiTestIdentity.PETRA_TEST
+        val petra = TaxiTestIdentity.packageName(pkg) == ProductShellAccessibilityService.PETRA_PACKAGE
         val root = node()
         val container = node(id = if (petra) "accept_reject_layout" else null); add(root, container)
         fare?.let { add(container, node(if (petra) it else "Estimated fare $it JOD", if (petra) "estimated_trip_price" else null)) }
@@ -110,11 +110,17 @@ class TaxiSimulatorEventPathTest {
     @Test fun `same order update does not create a second accept`() {
         event(card()); event(card()); assertEquals(1, accepts)
     }
-    @Test fun `STOP blocks Jeeny and Petra simulator event processing`() {
+    @Test fun `STOP blocks all real and external test package event processing`() {
         service.onStartCommand(android.content.Intent().setAction(ProductShellAccessibilityService.ACTION_STOP_OVERLAY), 0, 1)
-        event(card())
-        pkg = TaxiTestIdentity.PETRA_TEST
-        event(card())
+        for (packageName in listOf(
+            ProductShellAccessibilityService.JEENY_PACKAGE,
+            TaxiTestIdentity.JEENY_TEST,
+            ProductShellAccessibilityService.PETRA_PACKAGE,
+            TaxiTestIdentity.PETRA_TEST
+        )) {
+            pkg = packageName
+            event(card())
+        }
         assertEquals(0, accepts)
         assertEquals(0, rejects)
     }

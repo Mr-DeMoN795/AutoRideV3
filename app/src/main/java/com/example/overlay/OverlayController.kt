@@ -44,12 +44,12 @@ class OverlayController(
     private var bubbleView: View? = null
     private var floatingDialogView: View? = null
 
-    fun showBubble() {
+    fun showBubble(): Boolean {
         // Idempotency: a repeated START must not replace or stack an already attached bubble.
         bubbleView?.let { existing ->
             if (existing.isAttachedToWindow) {
                 onBubbleAttachmentChanged(true)
-                return
+                return true
             }
             try {
                 windowManager.removeView(existing)
@@ -199,7 +199,7 @@ class OverlayController(
             }
         })
 
-        attachOwnedBubble(container) {
+        return attachOwnedBubble(container) {
             windowManager.addView(container, params)
         }
     }
@@ -209,18 +209,20 @@ class OverlayController(
      * listener synchronously from inside addView(), so assigning bubbleView afterwards loses the
      * only authoritative active-state callback.
      */
-    internal fun attachOwnedBubble(container: View, addView: () -> Unit) {
+    internal fun attachOwnedBubble(container: View, addView: () -> Unit): Boolean {
         bubbleView = container
-        try {
+        return try {
             addView()
             if (bubbleView === container && container.isAttachedToWindow) {
                 onBubbleAttachmentChanged(true)
             }
+            true
         } catch (_: Exception) {
             if (bubbleView === container) {
                 bubbleView = null
             }
             onBubbleAttachmentChanged(false)
+            false
         }
     }
 
