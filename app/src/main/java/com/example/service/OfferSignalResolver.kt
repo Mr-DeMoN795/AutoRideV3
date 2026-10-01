@@ -1,9 +1,12 @@
 package com.example.service
 
+import android.view.accessibility.AccessibilityNodeInfo
+
 internal enum class OfferSignal {
     ACCEPT,
     REJECT,
     PRICE,
+    CURRENCY,
     ETA,
     PICKUP,
     DESTINATION,
@@ -52,6 +55,14 @@ internal object OfferSignalResolver {
         "destination", "destination location", "dropoff", "drop off", "dropoff location",
         "drop off location", "to location"
     )
+    private val currencyLabels = setOf(
+        "jod", "jd", "د.أ", "د.ا", "دينار", "دينار أردني", "jordanian dinar"
+    )
+    private val standaloneAmountRegex = Regex("^\\d+(?:[.,]\\d{1,2})?$")
+    private val currencyBackedAmountRegex = Regex(
+        "^\\d+(?:[.,]\\d{1,2})?\\s*(?:jod|jd|د\\.أ|د\\.ا|دينار|دينار أردني|jordanian dinar)$",
+        RegexOption.IGNORE_CASE
+    )
 
     fun resolve(
         resourceId: String?,
@@ -74,12 +85,60 @@ internal object OfferSignalResolver {
                 label in acceptLabels -> return OfferSignal.ACCEPT
                 label in rejectLabels -> return OfferSignal.REJECT
                 label in priceLabels -> return OfferSignal.PRICE
+                isCurrencyBackedAmount(label) -> return OfferSignal.PRICE
+                isCurrencyLabel(label) -> return OfferSignal.CURRENCY
                 label in pickupLabels -> return OfferSignal.PICKUP
                 label in destinationLabels -> return OfferSignal.DESTINATION
                 isEtaValue(label) -> return OfferSignal.ETA
             }
         }
         return OfferSignal.UNKNOWN
+    }
+
+    fun isCurrencyLabel(raw: String?): Boolean {
+        val normalized = normalizeLabel(raw) ?: return false
+        return normalized in currencyLabels
+    }
+
+    fun isStandaloneAmount(raw: String?): Boolean {
+        val normalized = normalizeDigitsAndDecimal(raw) ?: return false
+        return standaloneAmountRegex.matches(normalized)
+    }
+
+    fun isCurrencyBackedAmount(raw: String?): Boolean {
+        val normalized = normalizeDigitsAndDecimal(raw) ?: return false
+        return currencyBackedAmountRegex.matches(normalized)
+    }
+
+    fun isCurrencyBackedPriceCandidate(
+        valueNode: AccessibilityNodeInfo,
+        orderContainer: AccessibilityNodeInfo,
+        expectedProvider: TaxiProviderIdentity,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null
+    ): Boolean {
+        if (!isApprovedNode(valueNode, expectedProvider) || !valueNode.isVisibleToUser || !valueNode.isEnabled) return false
+        if (!isWithinOrderContainer(valueNode, orderContainer, expectedProvider, getParent)) return false
+
+        val rawValue = valueNode.text?.toString() ?: valueNode.contentDescription?.toString()
+        if (isCurrencyBackedAmount(rawValue)) {
+            return ProductShellAccessibilityService.parsePriceMinorUnits(rawValue) != null
+        }
+        if (!isStandaloneAmount(rawValue) || ProductShellAccessibilityService.parsePriceMinorUnits(rawValue) == null) {
+            return false
+        }
+
+        val directParent = getParent(valueNode) ?: return false
+        if (!isWithinOrderContainer(directParent, orderContainer, expectedProvider, getParent)) return false
+        val directScopeDepth = if (directParent == orderContainer) 1 else 2
+        if (scopeHasCurrency(directParent, expectedProvider, getChildren, maxDepth = directScopeDepth)) return true
+
+        val fieldParent = getParent(directParent) ?: return false
+        if (fieldParent == orderContainer ||
+            !isWithinOrderContainer(fieldParent, orderContainer, expectedProvider, getParent)
+        ) return false
+        return scopeHasExplicitPriceLabel(fieldParent, expectedProvider, getChildren) &&
+            scopeHasCurrency(fieldParent, expectedProvider, getChildren, maxDepth = 2)
     }
 
     fun resourceSuffix(resourceId: String?): String? {
@@ -91,6 +150,74 @@ internal object OfferSignalResolver {
     private fun normalizeLabel(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         return raw.trim().lowercase().replace(Regex("\\s+"), " ")
+    }
+
+    private fun normalizeDigitsAndDecimal(raw: String?): String? {
+        val normalized = normalizeLabel(raw) ?: return null
+        return CurrencyHelper.toEnglishDigits(normalized).replace('٫', '.').replace(',', '.')
+    }
+
+    private fun isApprovedNode(node: AccessibilityNodeInfo, provider: TaxiProviderIdentity): Boolean {
+        return TaxiTestIdentity.resolveProvider(node.packageName?.toString()) == provider
+    }
+
+    private fun isWithinOrderContainer(
+        node: AccessibilityNodeInfo,
+        orderContainer: AccessibilityNodeInfo,
+        provider: TaxiProviderIdentity,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
+    ): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth <= 12) {
+            if (!isApprovedNode(current, provider)) return false
+            if (current == orderContainer) return true
+            current = getParent(current)
+            depth++
+        }
+        return false
+    }
+
+    private fun scopeHasCurrency(
+        root: AccessibilityNodeInfo,
+        provider: TaxiProviderIdentity,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)?,
+        maxDepth: Int
+    ): Boolean = boundedScopeAny(root, provider, getChildren, maxDepth) { node ->
+        isCurrencyLabel(node.text?.toString()) || isCurrencyLabel(node.contentDescription?.toString())
+    }
+
+    private fun scopeHasExplicitPriceLabel(
+        root: AccessibilityNodeInfo,
+        provider: TaxiProviderIdentity,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)?
+    ): Boolean = boundedScopeAny(root, provider, getChildren, maxDepth = 2) { node ->
+        val signal = resolve(node.viewIdResourceName, node.text?.toString(), node.contentDescription?.toString())
+        signal == OfferSignal.PRICE &&
+            !isCurrencyBackedAmount(node.text?.toString()) &&
+            !isCurrencyBackedAmount(node.contentDescription?.toString())
+    }
+
+    private fun boundedScopeAny(
+        root: AccessibilityNodeInfo,
+        provider: TaxiProviderIdentity,
+        getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)?,
+        maxDepth: Int,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ): Boolean {
+        val pending = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        pending.add(root to 0)
+        var visited = 0
+        while (pending.isNotEmpty() && visited < 16) {
+            val (node, depth) = pending.removeFirst()
+            visited++
+            if (!isApprovedNode(node, provider)) continue
+            if (predicate(node)) return true
+            if (depth >= maxDepth) continue
+            val children = getChildren?.invoke(node) ?: (0 until node.childCount).mapNotNull { node.getChild(it) }
+            for (child in children) pending.add(child to depth + 1)
+        }
+        return false
     }
 
     private fun isEtaValue(raw: String): Boolean {

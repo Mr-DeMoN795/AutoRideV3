@@ -71,10 +71,21 @@ class TaxiSimulatorEventPathTest {
         }
         return root
     }
-    private fun flexibleCard(): AccessibilityNodeInfo {
+    private fun flexibleCard(
+        fare: String = "3.50",
+        currency: String = "JOD",
+        currencyInUnrelatedSubtree: Boolean = false
+    ): AccessibilityNodeInfo {
         val root = node()
         val container = node(); add(root, container)
-        add(container, node("3.50", "estimated_fare"))
+        val priceField = node(); add(container, priceField)
+        add(priceField, node("Fare"))
+        add(priceField, node(fare))
+        if (currencyInUnrelatedSubtree) {
+            val unrelated = node(); add(container, unrelated); add(unrelated, node(currency))
+        } else {
+            add(priceField, node(currency))
+        }
         add(container, node("5 minutes", "pickup_time"))
         val accept = node(id = "btn_accept").apply { isClickable = true }
         val reject = node(id = "btn_decline").apply { isClickable = true }
@@ -107,6 +118,19 @@ class TaxiSimulatorEventPathTest {
     @Test fun `Petra semantic aliases still use the real Petra event path`() {
         pkg = TaxiTestIdentity.PETRA_TEST
         event(flexibleCard()); assertEquals(1, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `Arabic sibling currency validates Petra amount in the real scanner`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(flexibleCard(currency = "د.أ")); assertEquals(1, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `currency in an unrelated subtree does not validate a Jeeny amount`() {
+        event(flexibleCard(currencyInUnrelatedSubtree = true)); assertEquals(0, accepts); assertEquals(0, rejects)
+    }
+    @Test fun `currency in another offer container does not validate a Petra amount`() {
+        pkg = TaxiTestIdentity.PETRA_TEST
+        val root = flexibleCard(currency = "", currencyInUnrelatedSubtree = true)
+        val otherContainer = node(); add(root, otherContainer); add(otherContainer, node("JOD"))
+        event(root); assertEquals(0, accepts); assertEquals(0, rejects)
     }
     @Test fun `Jeeny nonmatching order reaches opt-in reject`() {
         prefs.edit().putBoolean("reject_order_with_x", true).commit()

@@ -31,6 +31,31 @@ class OfferSignalResolverTest {
         assertNotNull(ProductShellAccessibilityService.parsePriceMinorUnits("12.50 JOD"))
     }
 
+    @Test fun `same-node currency-backed amounts are price signals`() {
+        assertEquals(OfferSignal.PRICE, resolveText("12.50 JOD"))
+        assertEquals(OfferSignal.PRICE, resolveText("12.50 JD"))
+        assertEquals(OfferSignal.PRICE, resolveText("12.50 د.أ"))
+        assertEquals(OfferSignal.PRICE, resolveText("7,25 د.ا"))
+    }
+
+    @Test fun `currency labels are exact and token safe`() {
+        for (currency in listOf("JOD", "JD", "د.أ", "د.ا", "دينار", "دينار أردني", "Jordanian Dinar")) {
+            assertEquals(OfferSignal.CURRENCY, resolveText(currency))
+        }
+        assertEquals(OfferSignal.UNKNOWN, resolveText("JODAN STREET"))
+    }
+
+    @Test fun `prose numbers ETA distance and arbitrary numbers are not flexible prices`() {
+        for (raw in listOf("Building 12", "Street 20", "Gate 5", "Apartment 7", "Order 123", "12 km")) {
+            assertEquals(OfferSignal.UNKNOWN, resolveText(raw))
+            assertEquals(false, OfferSignalResolver.isStandaloneAmount(raw))
+        }
+        assertEquals(OfferSignal.ETA, resolveText("5 minutes"))
+        assertEquals(false, OfferSignalResolver.isStandaloneAmount("5 minutes"))
+        assertEquals(OfferSignal.UNKNOWN, resolveText("12.50"))
+        assertEquals(true, OfferSignalResolver.isStandaloneAmount("12.50"))
+    }
+
     @Test fun `eta aliases and minute values use the production eta parser`() {
         assertEquals(OfferSignal.ETA, resolveId("estimated_time_to_pick_up"))
         assertEquals(OfferSignal.ETA, resolveText("5 min"))

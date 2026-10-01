@@ -1173,10 +1173,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         val raw = node.text?.toString() ?: node.contentDescription?.toString()
                         priceMinorUnits = parsePriceMinorUnits(raw)
                     }
-                    if (priceMinorUnits == null && signal == OfferSignal.UNKNOWN) {
-                        val raw = node.text?.toString() ?: node.contentDescription?.toString()
-                        priceMinorUnits = parsePriceMinorUnits(raw)
-                    }
                     if (etaMinutes == null &&
                         (id == ID_PETRA_ESTIMATED_TIME_TO_PICK_UP || signal == OfferSignal.ETA)
                     ) {
@@ -1267,9 +1263,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     if (priceMinorUnits == null && signal == OfferSignal.PRICE) {
                         priceMinorUnits = parsePriceMinorUnits(raw)
                     }
-                    if (priceMinorUnits == null && signal == OfferSignal.UNKNOWN) {
-                        priceMinorUnits = parsePriceMinorUnits(raw)
-                    }
                     if (etaMinutes == null && signal == OfferSignal.ETA) {
                         etaMinutes = parseEtaMinutes(raw)
                     }
@@ -1285,6 +1278,23 @@ class ProductShellAccessibilityService : AccessibilityService() {
             acceptCandidate != null && etaMinutes != null
         ) {
             semanticContainerEvidence = true
+        }
+
+        if (priceMinorUnits == null) {
+            val currencyBackedNode = approvedNodes.firstOrNull { node ->
+                OfferSignalResolver.isCurrencyBackedPriceCandidate(
+                    valueNode = node,
+                    orderContainer = finalContainer,
+                    expectedProvider = TaxiProviderIdentity.PETRA,
+                    getParent = getParent,
+                    getChildren = getChildren
+                )
+            }
+            if (currencyBackedNode != null) {
+                val raw = currencyBackedNode.text?.toString()
+                    ?: currencyBackedNode.contentDescription?.toString()
+                priceMinorUnits = parsePriceMinorUnits(raw)
+            }
         }
 
         val validAccept = acceptCandidate ?: return null
@@ -1411,6 +1421,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         var etaMinutes: Int? = null
         var priceMinorUnits: Int? = null
+        val approvedNodes = mutableListOf<AccessibilityNodeInfo>()
 
         val hasBlockedLocations = settings.blockedLocations.any { it.isNotBlank() }
         val candidateTextNodes = if (hasBlockedLocations) mutableListOf<AccessibilityNodeInfo>() else null
@@ -1424,6 +1435,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             visited++
 
             if (isUsableJeenyNode(node)) {
+                approvedNodes.add(node)
                 val text = node.text?.toString()?.trim()
                 val desc = node.contentDescription?.toString()?.trim()
                 val signal = OfferSignalResolver.resolve(node.viewIdResourceName, text, desc)
@@ -1608,6 +1620,35 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
             for (child in children) {
                 pending.add(child)
+            }
+        }
+
+        if (priceMinorUnits == null && acceptCandidate != null && etaCandidate != null) {
+            val provisionalContainer = findOrderContainer(
+                acceptNode = acceptCandidate!!,
+                etaNode = etaCandidate!!,
+                priceNode = null,
+                priceRequired = false,
+                pickupAnchor = pickupAnchorCandidate,
+                destinationAnchor = destinationAnchorCandidate,
+                getParent = getParent
+            )
+            if (provisionalContainer != null) {
+                val currencyBackedNode = approvedNodes.firstOrNull { node ->
+                    OfferSignalResolver.isCurrencyBackedPriceCandidate(
+                        valueNode = node,
+                        orderContainer = provisionalContainer,
+                        expectedProvider = TaxiProviderIdentity.JEENY,
+                        getParent = getParent,
+                        getChildren = getChildren
+                    )
+                }
+                if (currencyBackedNode != null) {
+                    val raw = currencyBackedNode.text?.toString()
+                        ?: currencyBackedNode.contentDescription?.toString()
+                    priceMinorUnits = parsePriceMinorUnits(raw)
+                    priceCandidate = currencyBackedNode
+                }
             }
         }
 
