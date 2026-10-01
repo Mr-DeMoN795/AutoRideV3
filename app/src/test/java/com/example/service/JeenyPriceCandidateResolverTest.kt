@@ -97,6 +97,33 @@ class JeenyPriceCandidateResolverTest {
         getParent = { tree.parents[it] }
     )
 
+    private fun splitMeasurementTree(
+        measurementAmount: String,
+        measurementUnit: String,
+        fareAmount: String
+    ): ResolverTree {
+        val tree = cardTree(emptyList())
+        val fareBranch = tree.nodes.first {
+            OfferSignalResolver.resourceSuffix(it.viewIdResourceName) == "fare_branch"
+        }
+        val measurementGroup = node(id = "me.com.easytaxista:id/measurement_group")
+        val measurementAmountNode = node(text = measurementAmount)
+        val measurementUnitNode = node(text = measurementUnit)
+        val currencyNode = node(text = "JOD")
+        val fareAmountNode = node(text = fareAmount)
+        val priceNodes = listOf(currencyNode, fareAmountNode)
+        val parents = tree.parents.toMutableMap().apply {
+            this[measurementGroup] = fareBranch
+            this[measurementAmountNode] = measurementGroup
+            this[measurementUnitNode] = measurementGroup
+            priceNodes.forEach { this[it] = fareBranch }
+        }
+        return tree.copy(
+            nodes = tree.nodes + listOf(measurementGroup, measurementAmountNode, measurementUnitNode) + priceNodes,
+            parents = parents
+        )
+    }
+
     @Test fun `same-node currency formats resolve through existing parser`() {
         for (raw in listOf("JOD 2.02", "2.02 JOD", "JD 2.02", "J.O.D 2.02", "د.أ ٢٫٠٢", "٢٫٠٢ د.أ", "د.ا ٢٫٠٢", "٢٫٠٢ د.ا")) {
             val result = resolve(cardTree(listOf(node(text = raw))))!!
@@ -129,6 +156,30 @@ class JeenyPriceCandidateResolverTest {
             assertEquals(202, result.minorUnits)
             assertEquals(PriceSourceDiagnostic.FRAGMENT_SIBLING, result.source)
         }
+    }
+
+    @Test fun `Arabic distance split cannot steal JOD from 195 fare`() {
+        assertEquals(195, resolve(splitMeasurementTree("1.8", "كم", "1.95"))!!.minorUnits)
+    }
+
+    @Test fun `English distance split cannot steal JOD from 202 fare`() {
+        assertEquals(202, resolve(splitMeasurementTree("2.1", "km", "2.02"))!!.minorUnits)
+    }
+
+    @Test fun `Arabic time split cannot steal JOD from 202 fare`() {
+        assertEquals(202, resolve(splitMeasurementTree("5", "دقائق", "2.02"))!!.minorUnits)
+    }
+
+    @Test fun `English time split cannot steal JOD from 195 fare`() {
+        assertEquals(195, resolve(splitMeasurementTree("6", "minutes", "1.95"))!!.minorUnits)
+    }
+
+    @Test fun `currency-first split fare remains valid after measurement hardening`() {
+        assertEquals(195, resolve(cardTree(listOf(node(text = "JOD"), node(text = "1.95"))))!!.minorUnits)
+    }
+
+    @Test fun `amount-first split fare remains valid after measurement hardening`() {
+        assertEquals(195, resolve(cardTree(listOf(node(text = "1.95"), node(text = "JOD"))))!!.minorUnits)
     }
 
     @Test fun `split fragments allow one small nested wrapper`() {

@@ -20,8 +20,16 @@ internal data class JeenyPriceResult(
 
 /** Resolves Jeeny fare evidence from nodes already visited by scanJeeny. */
 internal object JeenyPriceCandidateResolver {
+    private data class SmallSharedGroup(
+        val distance: Int
+    )
+
     private val fareKeywordRegex = Regex(
         "(?:estimated\\s+fare|fare|price|السعر|الأجرة|الاجرة)",
+        RegexOption.IGNORE_CASE
+    )
+    private val splitMeasurementUnitRegex = Regex(
+        "^(?:km|kilometer|kilometre|min|mins|minute|minutes|كم|كيلومتر|دقيقة|دقائق)$",
         RegexOption.IGNORE_CASE
     )
 
@@ -138,11 +146,23 @@ internal object JeenyPriceCandidateResolver {
         val currencies = fragments.filter { OfferSignalResolver.isCurrencyLabel(it.text) }
         val amounts = fragments.filter { isStandaloneAmount(it.text) }
         for (amount in amounts) {
-            val closeCurrency = currencies.firstOrNull { currency ->
-                currency.node != amount.node &&
-                    smallSharedGroup(currency.node, amount.node, scanRoot, getParent) != null
-            } ?: continue
-            if (closeCurrency.node == amount.node) continue
+            val currencyMatch = currencies.asSequence()
+                .filter { it.node != amount.node }
+                .mapNotNull { currency ->
+                    smallSharedGroup(currency.node, amount.node, scanRoot, getParent)
+                        ?.let { group -> currency to group }
+                }
+                .minByOrNull { (_, group) -> group.distance }
+                ?: continue
+            val (closeCurrency, currencyGroup) = currencyMatch
+            if (hasNearbySplitMeasurementUnit(
+                    amount = amount,
+                    fragments = fragments,
+                    scanRoot = scanRoot,
+                    getParent = getParent,
+                    maximumDistance = currencyGroup.distance
+                )
+            ) continue
             val reconstructed = "${closeCurrency.text} ${amount.text}"
             val minorUnits = parse(reconstructed) ?: continue
             if (sharesOfferScope(amount.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot)) {
@@ -150,6 +170,19 @@ internal object JeenyPriceCandidateResolver {
             }
         }
         return null
+    }
+
+    private fun hasNearbySplitMeasurementUnit(
+        amount: JeenyPriceFragment,
+        fragments: List<JeenyPriceFragment>,
+        scanRoot: AccessibilityNodeInfo,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?,
+        maximumDistance: Int
+    ): Boolean = fragments.any { fragment ->
+        fragment !== amount &&
+            splitMeasurementUnitRegex.matches(fragment.text.trim()) &&
+            smallSharedGroup(amount.node, fragment.node, scanRoot, getParent)
+                ?.let { it.distance <= maximumDistance } == true
     }
 
     internal fun isSafelyCorrelated(
@@ -208,7 +241,7 @@ internal object JeenyPriceCandidateResolver {
         second: AccessibilityNodeInfo,
         scanRoot: AccessibilityNodeInfo,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
-    ): AccessibilityNodeInfo? {
+    ): SmallSharedGroup? {
         val firstAncestors = linkedMapOf<AccessibilityNodeInfo, Int>()
         var current: AccessibilityNodeInfo? = first
         for (depth in 0..2) {
@@ -220,7 +253,9 @@ internal object JeenyPriceCandidateResolver {
         for (depth in 0..2) {
             if (current == null) break
             val firstDepth = firstAncestors[current]
-            if (firstDepth != null && current != scanRoot && firstDepth + depth <= 3) return current
+            if (firstDepth != null && current != scanRoot && firstDepth + depth <= 3) {
+                return SmallSharedGroup(firstDepth + depth)
+            }
             current = getParent(current)
         }
         return null
