@@ -82,6 +82,16 @@ object LastTaxiScanDiagnostics {
         mutableState.value = diagnostic
     }
 
+    fun recordIfMeaningful(diagnostic: LastTaxiScanDiagnostic) {
+        if (
+            diagnostic.acceptStatus == EvidenceStatus.FOUND ||
+            diagnostic.priceFound ||
+            diagnostic.etaFound
+        ) {
+            record(diagnostic)
+        }
+    }
+
     fun update(transform: (LastTaxiScanDiagnostic) -> LastTaxiScanDiagnostic) = synchronized(lock) {
         mutableState.value?.let { mutableState.value = transform(it) }
     }

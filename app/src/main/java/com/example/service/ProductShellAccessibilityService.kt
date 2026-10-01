@@ -1375,7 +1375,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         fun recordFailedScan(containerFound: Boolean) {
-            LastTaxiScanDiagnostics.record(
+            LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.PETRA,
                     packageName = root.packageName?.toString(),
@@ -1616,7 +1616,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         rejectCandidate = node
                     }
                     if (priceMinorUnits == null &&
-                        (isJeenyPriceLabel(text) || signal == OfferSignal.PRICE) && verifyBounds()
+                        isAuthoritativeJeenyPriceEvidence(node.viewIdResourceName, text) &&
+                        !isInsideJeenyHeaderScope(node, getParent) && verifyBounds()
                     ) {
                         val parsed = parsePriceMinorUnits(text)
                         if (parsed != null) {
@@ -1660,7 +1661,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         rejectCandidate = node
                     }
                     if (priceMinorUnits == null &&
-                        (isJeenyPriceLabel(desc) || signal == OfferSignal.PRICE) && verifyBounds()
+                        isAuthoritativeJeenyPriceEvidence(node.viewIdResourceName, desc) &&
+                        !isInsideJeenyHeaderScope(node, getParent) && verifyBounds()
                     ) {
                         val parsed = parsePriceMinorUnits(desc)
                         if (parsed != null) {
@@ -1770,6 +1772,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             )
             if (provisionalContainer != null) {
                 val currencyBackedNode = approvedNodes.firstOrNull { node ->
+                    !isInsideJeenyHeaderScope(node, getParent) &&
                     OfferSignalResolver.isCurrencyBackedPriceCandidate(
                         valueNode = node,
                         orderContainer = provisionalContainer,
@@ -1795,7 +1798,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 priceMinorUnits = priceMinorUnits
             )
         ) {
-            LastTaxiScanDiagnostics.record(
+            LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
                     packageName = root.packageName?.toString(),
@@ -1824,7 +1827,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             destinationAnchor = destinationAnchorCandidate,
             getParent = getParent
         ) ?: run {
-            LastTaxiScanDiagnostics.record(
+            LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
                     packageName = root.packageName?.toString(),
@@ -3393,6 +3396,32 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         OfferSignalResolver.resolve(target.viewIdResourceName, text, desc) == OfferSignal.REJECT
                 }
             }
+        }
+
+        internal fun isAuthoritativeJeenyPriceEvidence(resourceId: String?, raw: String?): Boolean {
+            val suffix = OfferSignalResolver.resourceSuffix(resourceId)
+            val authoritativeId = suffix == "tv_estimated_fare" ||
+                suffix == "estimated_fare" ||
+                suffix == "estimated_price" ||
+                suffix == "trip_price" ||
+                suffix == "order_price"
+            return authoritativeId || (!raw.isNullOrBlank() && isJeenyPriceLabel(raw))
+        }
+
+        internal fun isInsideJeenyHeaderScope(
+            node: AccessibilityNodeInfo,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        ): Boolean {
+            var current: AccessibilityNodeInfo? = node
+            var depth = 0
+            while (current != null && depth <= MAX_ORDER_ANCESTOR_DEPTH) {
+                if (OfferSignalResolver.resourceSuffix(current.viewIdResourceName) == "cl_header_bar_view_compose") {
+                    return true
+                }
+                current = getParent(current)
+                depth++
+            }
+            return false
         }
 
         internal fun findClickableAncestor(
