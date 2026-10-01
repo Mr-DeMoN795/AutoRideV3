@@ -78,6 +78,8 @@ private val Muted = Color(0xFF9AA4AC)
 private val Success = Color(0xFF19A85B)
 private val Danger = Color(0xFFE83F50)
 
+internal fun runStopButtonColor(isRunning: Boolean): Color = if (isRunning) Danger else Success
+
 @Composable
 private fun ResponsiveContent(content: @Composable BoxScope.() -> Unit) {
     val horizontalMargin = dimensionResource(R.dimen.screen_horizontal_margin)
@@ -266,7 +268,7 @@ fun AutoRideHomeScreen(
                         onClick = onRunToggle,
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isRunning) Danger else Success
+                            containerColor = runStopButtonColor(isRunning)
                         ),
                         shape = RoundedCornerShape(14.dp)
                     ) {

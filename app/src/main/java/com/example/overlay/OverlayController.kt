@@ -41,14 +41,16 @@ class OverlayController(
     private val windowManager: WindowManager =
         context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-private var bubbleView: View? = null
+    private var bubbleView: View? = null
     private var floatingDialogView: View? = null
 
     fun showBubble() {
-        // Idempotency: never stack a duplicate bubble overlay if a prior START raced with or
-        // completed after this one. Remove any existing bubble first; removal of a view that
-        // is already detached throws IllegalArgumentException, which is the expected safe case.
+        // Idempotency: a repeated START must not replace or stack an already attached bubble.
         bubbleView?.let { existing ->
+            if (existing.isAttachedToWindow) {
+                onBubbleAttachmentChanged(true)
+                return
+            }
             try {
                 windowManager.removeView(existing)
             } catch (_: IllegalArgumentException) {
@@ -56,7 +58,10 @@ private var bubbleView: View? = null
             } catch (_: Exception) {
                 // Any other WindowManager failure during pre-cleanup must not crash the caller.
             }
-            bubbleView = null
+            if (bubbleView === existing) {
+                bubbleView = null
+                onBubbleAttachmentChanged(false)
+            }
         }
         val dp = { value: Float ->
             TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
@@ -85,10 +90,10 @@ private var bubbleView: View? = null
         }
         container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) {
-                if (bubbleView === view) onBubbleAttachmentChanged(true)
+                onBubbleAttached(view)
             }
             override fun onViewDetachedFromWindow(view: View) {
-                if (bubbleView === view) onBubbleAttachmentChanged(false)
+                onBubbleDetached(view)
             }
         })
 
@@ -194,23 +199,51 @@ private var bubbleView: View? = null
             }
         })
 
-        try {
+        attachOwnedBubble(container) {
             windowManager.addView(container, params)
-            bubbleView = container
-        } catch (e: Exception) {
-            // Overlay permission missing or a transient WindowManager failure. Never crash and
-            // never leave a half-set bubble state: clear bubbleView so the service watchdog sees a
-            // missing bubble and can retry.
-            bubbleView = null
         }
     }
 
-private fun removeBubble() {
-        bubbleView?.let {
-            try { windowManager.removeView(it) } catch (_: IllegalArgumentException) { }
-            catch (_: Exception) { }
+    /**
+     * Claims ownership before entering WindowManager.addView(). Android may dispatch the attach
+     * listener synchronously from inside addView(), so assigning bubbleView afterwards loses the
+     * only authoritative active-state callback.
+     */
+    internal fun attachOwnedBubble(container: View, addView: () -> Unit) {
+        bubbleView = container
+        try {
+            addView()
+            if (bubbleView === container && container.isAttachedToWindow) {
+                onBubbleAttachmentChanged(true)
+            }
+        } catch (_: Exception) {
+            if (bubbleView === container) {
+                bubbleView = null
+            }
+            onBubbleAttachmentChanged(false)
         }
-        bubbleView = null
+    }
+
+    internal fun onBubbleAttached(view: View) {
+        if (bubbleView === view) onBubbleAttachmentChanged(true)
+    }
+
+    internal fun onBubbleDetached(view: View) {
+        if (bubbleView === view) {
+            bubbleView = null
+            onBubbleAttachmentChanged(false)
+        }
+    }
+
+    private fun removeBubble() {
+        bubbleView?.let { owned ->
+            try { windowManager.removeView(owned) } catch (_: IllegalArgumentException) { }
+            catch (_: Exception) { }
+            if (bubbleView === owned) {
+                bubbleView = null
+                onBubbleAttachmentChanged(false)
+            }
+        }
     }
 
     // True only while a bubble view exists AND is currently attached to the window. This is the

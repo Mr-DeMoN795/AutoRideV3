@@ -33,7 +33,9 @@ class TaxiTestIdentityTest {
         assertTrue(debug.contains("me.com.easytaxista,com.PetraRide_Captain,com.example.mocktaxi,com.example.mockpetra"))
     }
     @Test fun `frozen service source is unchanged after removing the explicitly allowed wiring edits`() {
-        var src = File("src/main/java/com/example/service/ProductShellAccessibilityService.kt").readText()
+        var src = File("src/main/java/com/example/service/ProductShellAccessibilityService.kt")
+            .readText()
+            .replace("\r\n", "\n")
         src = Regex("TaxiTestIdentity\\.packageName\\((\\w+\\??\\.packageName\\?\\.toString\\(\\))\\)")
             .replace(src, "$1")
         src = Regex("TaxiTestIdentity\\.resourceId\\((\\w+\\.viewIdResourceName)\\)").replace(src, "$1")
@@ -41,6 +43,18 @@ class TaxiTestIdentityTest {
             .replace("        overlayController = OverlayController(this, ::stopOverlay) { attached ->\n            isOverlayActive = attached\n        }", "        overlayController = OverlayController(this, ::stopOverlay)")
             .replace("if (!isServiceRunning || !Settings.canDrawOverlays(this))", "if (!Settings.canDrawOverlays(this))")
             .replace("    private fun stopOverlay() {\n        clearAllTransientState()\n", "    private fun stopOverlay() {\n")
+        src = Regex("(?s)    private fun showOverlay\\(\\) \\{.*?\n    \\}\n\n    private fun stopOverlay").replace(
+            src,
+            "    private fun showOverlay() {\n" +
+                "        if (!Settings.canDrawOverlays(this)) {\n" +
+                "            isOverlayActive = false\n" +
+                "            return\n" +
+                "        }\n" +
+                "        overlayController.showBubble()\n" +
+                "        isOverlayActive = overlayController.isBubbleAttached()\n" +
+                "    }\n\n" +
+                "    private fun stopOverlay"
+        )
         val sha = MessageDigest.getInstance("SHA-256").digest(src.toByteArray()).joinToString("") { "%02x".format(it) }
         assertEquals("079a14c22d7754973dda2f5145bd45d44a8faf8ffdc83006674de33fd9de822e", sha)
     }

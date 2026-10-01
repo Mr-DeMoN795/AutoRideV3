@@ -4,12 +4,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.service.ProductShellAccessibilityService
 import com.example.service.TaxiApp
+import com.example.routeRunToggle
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -48,6 +50,17 @@ class UiSessionPresentationTest {
         compose.onNodeWithText("STOP").assertIsDisplayed()
         compose.runOnIdle { ProductShellAccessibilityService.isOverlayActiveFlow.value = false }
         compose.onNodeWithText("RUN").assertIsDisplayed()
+    }
+    @Test fun `RUN is green and STOP is red`() {
+        assertEquals(Color(0xFF19A85B), runStopButtonColor(false))
+        assertEquals(Color(0xFFE83F50), runStopButtonColor(true))
+    }
+    @Test fun `active toggle dispatches STOP without entering START validation`() {
+        var stops = 0
+        var startValidations = 0
+        routeRunToggle(isActive = true, stop = { stops++ }, start = { startValidations++ })
+        assertEquals(1, stops)
+        assertEquals(0, startValidations)
     }
     @Test fun `Arabic displays the requested start and stop labels`() {
         content(arabic = true)

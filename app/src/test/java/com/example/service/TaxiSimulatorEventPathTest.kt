@@ -110,9 +110,13 @@ class TaxiSimulatorEventPathTest {
     @Test fun `same order update does not create a second accept`() {
         event(card()); event(card()); assertEquals(1, accepts)
     }
-    @Test fun `STOP blocks real simulator event processing`() {
+    @Test fun `STOP blocks Jeeny and Petra simulator event processing`() {
         service.onStartCommand(android.content.Intent().setAction(ProductShellAccessibilityService.ACTION_STOP_OVERLAY), 0, 1)
-        event(card()); assertEquals(0, accepts); assertEquals(0, rejects)
+        event(card())
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card())
+        assertEquals(0, accepts)
+        assertEquals(0, rejects)
     }
     @Test fun `provider selection blocks the other simulator`() {
         prefs.edit().putString(TaxiAppPrefs.KEY_SELECTED_TAXI_APP, TaxiApp.PETRA_RIDE.name).commit()

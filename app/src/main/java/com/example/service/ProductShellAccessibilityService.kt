@@ -1668,8 +1668,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
             isOverlayActive = false
             return
         }
+        // The attachment callback is authoritative. Clear stale state before the attempt, then
+        // only promote to true here when attachment is already observable; never overwrite a
+        // synchronous/asynchronous true callback with a false post-addView snapshot.
+        isOverlayActive = false
         overlayController.showBubble()
-        isOverlayActive = overlayController.isBubbleAttached()
+        if (overlayController.isBubbleAttached()) {
+            isOverlayActive = true
+        }
     }
 
     private fun stopOverlay() {

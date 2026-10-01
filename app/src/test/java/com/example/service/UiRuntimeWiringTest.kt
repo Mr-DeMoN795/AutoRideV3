@@ -93,16 +93,45 @@ class UiRuntimeWiringTest {
         val f = OverlayController::class.java.getDeclaredField("bubbleView"); f.isAccessible = true
         val first = f.get(old) as android.view.View
         start()
-        assertFalse(first.isAttachedToWindow)
+        assertSame(first, f.get(old))
+        assertTrue(first.isAttachedToWindow)
         assertTrue(overlay().isBubbleAttached())
     }
     @Test fun `stop clears pending actions and duplicate keys`() {
         service.activeBlockedOrderFingerprint = "old-jeeny"
         service.lastPetraActionKey = "old-petra"
+        service.pendingJeenyAction = ProductShellAccessibilityService.PendingJeenyAction(
+            ProductShellAccessibilityService.JeenyActionType.ACCEPT,
+            "old-jeeny",
+            1L
+        )
         service.pendingPetraAccept = ProductShellAccessibilityService.PendingPetraAccept("old", 1L)
         command(ProductShellAccessibilityService.ACTION_STOP_OVERLAY)
         assertNull(service.activeBlockedOrderFingerprint); assertNull(service.lastPetraActionKey)
+        assertNull(service.pendingJeenyAction)
         assertNull(service.pendingPetraAccept)
+    }
+    @Test fun `stop invalidates scheduled Jeeny and Petra sound and navigation work`() {
+        prefs.edit().putBoolean("sound_on_accept", true).commit()
+        PostAcceptNavigationPrefs.write(context, true)
+        idle()
+        val scheduled = mutableListOf<Runnable>()
+        service.postAcceptScheduler = { _, action -> scheduled += action }
+        service.petraPostAcceptScheduler = { _, action -> scheduled += action }
+        ProductShellAccessibilityService.isOverlayActiveFlow.value = true
+
+        service.onJeenyAcceptConfirmed("jeeny", confirmedAtMs = 1_000L)
+        service.onPetraAcceptConfirmed("petra", confirmedAtMs = 1_000L, dispatchedAtMs = 1_000L)
+        assertEquals(4, scheduled.size)
+
+        command(ProductShellAccessibilityService.ACTION_STOP_OVERLAY)
+        scheduled.forEach(Runnable::run)
+
+        assertEquals(0, service.soundPlayCount)
+        assertEquals(0, service.directionsClickCount)
+        assertEquals(0, service.petraSoundPlayCount)
+        assertEquals(0, service.petraNavigationClickCount)
+        assertFalse(ProductShellAccessibilityService.isOverlayActiveFlow.value)
     }
     @Test fun `stopped taxi events do not enter the acquisition path`() {
         command(ProductShellAccessibilityService.ACTION_STOP_OVERLAY)

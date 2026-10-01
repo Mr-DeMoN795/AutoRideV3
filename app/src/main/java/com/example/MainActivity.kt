@@ -89,6 +89,10 @@ import com.example.ui.theme.MyApplicationTheme
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 
+internal fun routeRunToggle(isActive: Boolean, stop: () -> Unit, start: () -> Unit) {
+    if (isActive) stop() else start()
+}
+
 class MainActivity : ComponentActivity() {
 
     private var killSwitchListener: com.google.firebase.firestore.ListenerRegistration? = null
@@ -1417,22 +1421,29 @@ fun AutoClickerDashboard(
                     onLanguageChanged(if (appLanguage == "ar") "en" else "ar")
                 },
                 onRunToggle = {
-                    if (isOverlayActiveState) {
-                        context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
-                            action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
-                        })
-                    } else if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
-                        showSubscriptionPlansDialog = true
-                    } else if (!SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)) {
-                        Toast.makeText(context, t("تعذر التحقق من الاشتراك", "Subscription could not be verified"), Toast.LENGTH_LONG).show()
-                    } else if (!isAccessibilityEnabled || !isOverlayEnabled) {
-                        showPermissionsDialog = true
-                    } else if ((!isPriceSet && isPriceEnabled) || !isTimeSet) {
-                        showConditionsDialog = true
-                    } else {
-                        val action = if (isOverlayActiveState) ProductShellAccessibilityService.ACTION_STOP_OVERLAY else ProductShellAccessibilityService.ACTION_START_OVERLAY
-                        context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply { this.action = action })
-                    }
+                    routeRunToggle(
+                        isActive = isOverlayActiveState,
+                        stop = {
+                            context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
+                            })
+                        },
+                        start = {
+                            if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
+                                showSubscriptionPlansDialog = true
+                            } else if (!SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)) {
+                                Toast.makeText(context, t("تعذر التحقق من الاشتراك", "Subscription could not be verified"), Toast.LENGTH_LONG).show()
+                            } else if (!isAccessibilityEnabled || !isOverlayEnabled) {
+                                showPermissionsDialog = true
+                            } else if ((!isPriceSet && isPriceEnabled) || !isTimeSet) {
+                                showConditionsDialog = true
+                            } else {
+                                context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                    action = ProductShellAccessibilityService.ACTION_START_OVERLAY
+                                })
+                            }
+                        }
+                    )
                 },
                 onTaxiSelected = {
                     selectedTaxiApp = it
