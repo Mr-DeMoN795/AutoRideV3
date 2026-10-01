@@ -1561,6 +1561,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val priceRequired = settings.priceCondition.isEnabled && settings.priceCondition.thresholdMinorUnits != null
         val boundsRect = android.graphics.Rect()
         var coreConditionsMatch: Boolean? = null
+        var provisionalOrderContainerFound = false
 
         while (pending.isNotEmpty() && visited < maxNodes) {
             val node = pending.removeFirst()
@@ -1761,32 +1762,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         if (priceMinorUnits == null && acceptCandidate != null && etaCandidate != null) {
-            val provisionalContainer = findOrderContainer(
+            val fareSearch = findScopedJeenyPriceCandidate(
                 acceptNode = acceptCandidate!!,
                 etaNode = etaCandidate!!,
-                priceNode = null,
-                priceRequired = false,
-                pickupAnchor = pickupAnchorCandidate,
-                destinationAnchor = destinationAnchorCandidate,
-                getParent = getParent
+                approvedNodes = approvedNodes,
+                getParent = getParent,
+                getChildren = getChildren
             )
-            if (provisionalContainer != null) {
-                val currencyBackedNode = approvedNodes.firstOrNull { node ->
-                    !isInsideJeenyHeaderScope(node, getParent) &&
-                    OfferSignalResolver.isCurrencyBackedPriceCandidate(
-                        valueNode = node,
-                        orderContainer = provisionalContainer,
-                        expectedProvider = TaxiProviderIdentity.JEENY,
-                        getParent = getParent,
-                        getChildren = getChildren
-                    )
-                }
-                if (currencyBackedNode != null) {
-                    val raw = currencyBackedNode.text?.toString()
-                        ?: currencyBackedNode.contentDescription?.toString()
-                    priceMinorUnits = parsePriceMinorUnits(raw)
-                    priceCandidate = currencyBackedNode
-                }
+            provisionalOrderContainerFound = fareSearch.provisionalContainer != null
+            fareSearch.priceNode?.let { scopedPriceNode ->
+                val raw = scopedPriceNode.text?.toString()
+                    ?: scopedPriceNode.contentDescription?.toString()
+                priceMinorUnits = parsePriceMinorUnits(raw)
+                priceCandidate = scopedPriceNode
             }
         }
 
@@ -1807,7 +1795,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     rejectFound = rejectCandidate != null,
                     priceMinorUnits = priceMinorUnits,
                     etaMinutes = etaMinutes,
-                    containerFound = false,
+                    containerFound = provisionalOrderContainerFound,
                     paymentMethod = paymentMethod.value
                 )
             )
@@ -2997,6 +2985,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         const val MAX_JEENY_SOURCE_VISITED_NODES = 64
         const val MAX_JEENY_VISITED_NODES = 256
+        const val MAX_JEENY_FARE_SCOPE_EXPANSIONS = 2
         const val MAX_JEENY_FALLBACK_WINDOWS = 8
         const val MAX_ORDER_ANCESTOR_DEPTH = 12
         const val MAX_LOCATION_SCOPE_ANCESTOR_DEPTH = 4
@@ -3416,6 +3405,110 @@ class ProductShellAccessibilityService : AccessibilityService() {
             var depth = 0
             while (current != null && depth <= MAX_ORDER_ANCESTOR_DEPTH) {
                 if (OfferSignalResolver.resourceSuffix(current.viewIdResourceName) == "cl_header_bar_view_compose") {
+                    return true
+                }
+                current = getParent(current)
+                depth++
+            }
+            return false
+        }
+
+        internal data class JeenyFareSearchResult(
+            val priceNode: AccessibilityNodeInfo?,
+            val provisionalContainer: AccessibilityNodeInfo?,
+            val fareScope: AccessibilityNodeInfo?
+        )
+
+        internal fun findScopedJeenyPriceCandidate(
+            acceptNode: AccessibilityNodeInfo,
+            etaNode: AccessibilityNodeInfo,
+            approvedNodes: List<AccessibilityNodeInfo>,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+            getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+            maxAncestorExpansions: Int = MAX_JEENY_FARE_SCOPE_EXPANSIONS
+        ): JeenyFareSearchResult {
+            val provisionalContainer = findOrderContainer(
+                acceptNode = acceptNode,
+                etaNode = etaNode,
+                priceNode = null,
+                priceRequired = false,
+                getParent = getParent
+            ) ?: return JeenyFareSearchResult(null, null, null)
+
+            var scope: AccessibilityNodeInfo? = provisionalContainer
+            var expansions = 0
+            while (scope != null && expansions <= maxAncestorExpansions) {
+                val currentScope = scope
+                val validScope = TaxiTestIdentity.packageName(currentScope.packageName?.toString()) == JEENY_PACKAGE &&
+                    currentScope.isVisibleToUser && currentScope.isEnabled &&
+                    isDescendantOf(acceptNode, currentScope, getParent) &&
+                    isDescendantOf(etaNode, currentScope, getParent)
+                if (!validScope) break
+
+                val scopeIncludesHeader = approvedNodes.any { node ->
+                    OfferSignalResolver.resourceSuffix(node.viewIdResourceName) == "cl_header_bar_view_compose" &&
+                        isDescendantOf(node, currentScope, getParent)
+                }
+                val scopedCandidates = approvedNodes.filter { node ->
+                    val candidateScope = findJeenyBranchWithinScope(node, currentScope, getParent)
+                    !isInsideJeenyHeaderScope(node, getParent) &&
+                        isDescendantOf(node, currentScope, getParent) &&
+                        candidateScope != null &&
+                        (!scopeIncludesHeader ||
+                            (isDescendantOf(acceptNode, candidateScope, getParent) &&
+                                isDescendantOf(etaNode, candidateScope, getParent))) &&
+                        OfferSignalResolver.isCurrencyBackedPriceCandidate(
+                            valueNode = node,
+                            orderContainer = candidateScope,
+                            expectedProvider = TaxiProviderIdentity.JEENY,
+                            getParent = getParent,
+                            getChildren = getChildren
+                        )
+                }
+                val candidate = scopedCandidates.firstOrNull { node ->
+                    isAuthoritativeJeenyPriceEvidence(
+                        node.viewIdResourceName,
+                        node.text?.toString() ?: node.contentDescription?.toString()
+                    )
+                } ?: scopedCandidates.firstOrNull { node ->
+                    isInsideJeenyFareArea(node, getParent)
+                } ?: scopedCandidates.firstOrNull()
+                if (candidate != null) {
+                    return JeenyFareSearchResult(candidate, provisionalContainer, currentScope)
+                }
+
+                if (expansions == maxAncestorExpansions) break
+                scope = getParent(currentScope)
+                expansions++
+            }
+            return JeenyFareSearchResult(null, provisionalContainer, null)
+        }
+
+        internal fun findJeenyBranchWithinScope(
+            node: AccessibilityNodeInfo,
+            scope: AccessibilityNodeInfo,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        ): AccessibilityNodeInfo? {
+            if (node == scope) return scope
+            var current: AccessibilityNodeInfo = node
+            var depth = 0
+            while (depth < MAX_ORDER_ANCESTOR_DEPTH) {
+                val parent = getParent(current) ?: return null
+                if (parent == scope) return current
+                current = parent
+                depth++
+            }
+            return null
+        }
+
+        internal fun isInsideJeenyFareArea(
+            node: AccessibilityNodeInfo,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        ): Boolean {
+            var current: AccessibilityNodeInfo? = node
+            var depth = 0
+            while (current != null && depth <= MAX_ORDER_ANCESTOR_DEPTH) {
+                if (OfferSignalResolver.resourceSuffix(current.viewIdResourceName) == "cv_estimated_fare_distance_ride_offer") {
                     return true
                 }
                 current = getParent(current)

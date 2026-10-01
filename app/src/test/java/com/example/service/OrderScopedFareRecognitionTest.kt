@@ -104,6 +104,52 @@ class OrderScopedFareRecognitionTest {
         getParent = { tree.parents[it] }
     )
 
+    private fun expandedTree(
+        fareTexts: List<String> = listOf("JOD 3.29"),
+        expansionDepth: Int = 1,
+        fareAreaId: String? = null,
+        includeFare: Boolean = true
+    ): Tree {
+        val root = node()
+        val header = node(id = "me.com.easytaxista:id/cl_header_bar_view_compose")
+        val wallet = node(text = "JOD 2.30")
+        val rideOfferRoot = node(id = "me.com.easytaxista:id/ride_offer_root")
+        val fareSection = node(id = fareAreaId)
+        val fareNodes = if (includeFare) fareTexts.map { node(text = it) } else emptyList()
+        val actionSection = node(id = "me.com.easytaxista:id/action_section")
+        val eta = node(text = "يبعد 1 دقيقة")
+        val accept = node(text = "قبول العرض")
+        val reject = node(text = "رفض")
+
+        val children = mutableMapOf<AccessibilityNodeInfo, List<AccessibilityNodeInfo>>(
+            root to listOf(header, rideOfferRoot),
+            header to listOf(wallet),
+            fareSection to fareNodes,
+            actionSection to listOf(eta, accept, reject)
+        )
+        val parents = mutableMapOf<AccessibilityNodeInfo, AccessibilityNodeInfo>(
+            header to root,
+            wallet to header,
+            rideOfferRoot to root,
+            fareSection to rideOfferRoot,
+            eta to actionSection,
+            accept to actionSection,
+            reject to actionSection
+        )
+        fareNodes.forEach { parents[it] = fareSection }
+
+        var actionBranch: AccessibilityNodeInfo = actionSection
+        repeat((expansionDepth - 1).coerceAtLeast(0)) { index ->
+            val wrapper = node(id = "me.com.easytaxista:id/action_wrapper_$index")
+            children[wrapper] = listOf(actionBranch)
+            parents[actionBranch] = wrapper
+            actionBranch = wrapper
+        }
+        children[rideOfferRoot] = listOf(fareSection, actionBranch)
+        parents[actionBranch] = rideOfferRoot
+        return Tree(root, children, parents, rideOfferRoot, accept)
+    }
+
     @Test fun `Jeeny home wallet is not an order fare and does not create a diagnostic`() {
         val tree = jeenyTree(offerPrice = null, includeAccept = false, includeEta = false)
         assertNull(scan(tree))
@@ -171,6 +217,7 @@ class OrderScopedFareRecognitionTest {
         val diagnostic = LastTaxiScanDiagnostics.current
         assertNotNull(diagnostic)
         assertFalse(diagnostic!!.priceFound)
+        assertEquals(EvidenceStatus.FOUND, diagnostic.orderContainerStatus)
         assertEquals(TaxiScanFailureReason.PRICE_NOT_FOUND, diagnostic.failureReason)
     }
 
@@ -194,6 +241,51 @@ class OrderScopedFareRecognitionTest {
         val result = service.scanJeeny(tree.root, settings, 128, { mutableChildren[it].orEmpty() }, { mutableParents[it] })
         assertEquals(202, result!!.order.priceMinorUnits)
         assertEquals(5, result.order.etaMinutes)
+    }
+
+    @Test fun `real Jeeny sibling fare is found one ancestor above action scope`() {
+        val result = scan(expandedTree())
+        assertNotNull(result)
+        assertEquals(329, result!!.order.priceMinorUnits)
+        assertEquals(1, result.order.etaMinutes)
+        assertTrue(result.order.acceptAvailable)
+        assertTrue(result.order.rejectAvailable)
+        assertTrue(OrderMatcher.matches(result.order, settings))
+    }
+
+    @Test fun `reverse and Arabic sibling fares work after scope expansion`() {
+        for (fare in listOf("3.29 JOD", "د.أ ٣٫٢٩", "٣٫٢٩ د.أ", "د.ا ٣٫٢٩", "٣٫٢٩ د.ا")) {
+            assertEquals(fare, 329, scan(expandedTree(fareTexts = listOf(fare)))!!.order.priceMinorUnits)
+        }
+    }
+
+    @Test fun `fare is found exactly two ancestors above action scope`() {
+        assertEquals(329, scan(expandedTree(expansionDepth = 2))!!.order.priceMinorUnits)
+    }
+
+    @Test fun `fare search stops beyond two ancestor expansions`() {
+        val result = scan(expandedTree(expansionDepth = 3))
+        assertNull(result)
+        assertEquals(TaxiScanFailureReason.PRICE_NOT_FOUND, LastTaxiScanDiagnostics.current!!.failureReason)
+    }
+
+    @Test fun `known Jeeny fare area is preferred within expanded scope`() {
+        val result = scan(expandedTree(fareAreaId = "me.com.easytaxista:id/cv_estimated_fare_distance_ride_offer"))
+        assertEquals(329, result!!.order.priceMinorUnits)
+    }
+
+    @Test fun `split currency and amount siblings work in either traversal order`() {
+        assertEquals(329, scan(expandedTree(fareTexts = listOf("JOD", "3.29")))!!.order.priceMinorUnits)
+        assertEquals(329, scan(expandedTree(fareTexts = listOf("3.29", "JOD")))!!.order.priceMinorUnits)
+    }
+
+    @Test fun `expanded scope excludes header wallet and keeps missing fare diagnostic container`() {
+        val result = scan(expandedTree(includeFare = false))
+        assertNull(result)
+        val diagnostic = LastTaxiScanDiagnostics.current!!
+        assertFalse(diagnostic.priceFound)
+        assertEquals(EvidenceStatus.FOUND, diagnostic.orderContainerStatus)
+        assertEquals(TaxiScanFailureReason.PRICE_NOT_FOUND, diagnostic.failureReason)
     }
 
     @Test fun `Petra balance outside offer cannot replace estimated trip price`() {
