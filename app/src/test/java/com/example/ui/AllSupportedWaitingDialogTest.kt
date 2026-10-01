@@ -34,16 +34,16 @@ class AllSupportedWaitingDialogTest {
     }
 
     @Test
-    fun `dialog is state-driven RTL-aware and non-dismissible`() {
+    fun `copy feeds the authoritative system overlay and MainActivity has no duplicate`() {
         val projectDir = File(requireNotNull(System.getProperty("user.dir")))
-        val dialogSource = File(projectDir, "src/main/java/com/example/ui/AllSupportedWaitingDialog.kt").readText()
+        val overlaySource = File(projectDir, "src/main/java/com/example/overlay/OverlayController.kt").readText()
         val activitySource = File(projectDir, "src/main/java/com/example/MainActivity.kt").readText()
 
-        assertTrue(dialogSource.contains("onDismissRequest = {}"))
-        assertTrue(dialogSource.contains("dismissOnBackPress = false"))
-        assertTrue(dialogSource.contains("dismissOnClickOutside = false"))
-        assertTrue(dialogSource.contains("LayoutDirection.Rtl"))
-        assertTrue(activitySource.contains("AllSupportedWaitingController.state.collectAsState()"))
-        assertTrue(activitySource.contains("onContinue = { AllSupportedWaitingController.clear() }"))
+        assertTrue(overlaySource.contains("TYPE_APPLICATION_OVERLAY"))
+        assertTrue(overlaySource.contains("WindowManager.LayoutParams.MATCH_PARENT"))
+        assertTrue(overlaySource.contains("KEYCODE_BACK"))
+        assertTrue(overlaySource.contains("View.LAYOUT_DIRECTION_RTL"))
+        assertTrue(!activitySource.contains("AllSupportedWaitingDialog("))
+        assertTrue(!activitySource.contains("AllSupportedWaitingController.state.collectAsState()"))
     }
 }

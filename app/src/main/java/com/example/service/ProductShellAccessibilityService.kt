@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.automation.OrderMatcher
@@ -76,7 +77,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     internal fun clearAllTransientState() {
-        AllSupportedWaitingController.clear()
         pendingJeenyAction = null
         expiredJeenyAcceptFingerprint = null
         activeBlockedOrderFingerprint = null
@@ -115,6 +115,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {
             // Fail-open
         }
+        val waitingState = AllSupportedWaitingController.current
+        if (waitingState.isWaiting && waitingState.acceptedProvider != null) {
+            showAllSupportedWaitingPopup(waitingState.acceptedProvider)
+            Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_RESTORED_AFTER_SERVICE_CONNECT")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -141,7 +146,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {
             // Fail-open
         }
-
         if (AllSupportedWaitingController.current.isWaiting) return
         if (!isOverlayActive) return
 
@@ -1793,6 +1797,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
         requestKeepAliveStop()
         clearAllTransientState()
+        AllSupportedWaitingController.clear()
         handleSoundOnServiceDestroyed()
         if (::automationPrefs.isInitialized) {
             automationPrefs.unregisterOnSharedPreferenceChangeListener(prefChangeListener)
@@ -1850,6 +1855,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
         // Close the automation gate first so no event can enter scanner/action work during teardown.
         isOverlayActive = false
         clearAllTransientState()
+        if (AllSupportedWaitingController.current.isWaiting) {
+            AllSupportedWaitingController.clear()
+            Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_CLEARED_BY_STOP")
+        }
         if (::overlayController.isInitialized) overlayController.removeWindows()
         requestKeepAliveStop()
     }
@@ -2634,6 +2643,21 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (AllSupportedWaitingController.enter(provider, orderFingerprint)) {
             pendingJeenyAction = null
             pendingPetraAccept = null
+            Log.d(
+                ALL_SUPPORTED_WAIT_TAG,
+                if (provider == AcceptedTaxiProvider.JEENY) "WAIT_ENTER_JEENY" else "WAIT_ENTER_PETRA"
+            )
+            showAllSupportedWaitingPopup(provider)
+        }
+    }
+
+    private fun showAllSupportedWaitingPopup(provider: AcceptedTaxiProvider) {
+        if (!::overlayController.isInitialized) return
+        val isArabic = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("app_lang", "ar") == "ar"
+        overlayController.showAllSupportedWaitingPopup(provider, isArabic) {
+            Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_CONTINUE")
+            AllSupportedWaitingController.clear()
         }
     }
 
@@ -2743,6 +2767,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val ALL_SUPPORTED_WAIT_TAG = "ALL_SUPPORTED_WAIT"
         private const val PREFS_NAME = "taxi_clicker_prefs"
 
         const val JEENY_PACKAGE = "me.com.easytaxista"

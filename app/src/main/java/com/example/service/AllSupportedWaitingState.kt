@@ -31,6 +31,7 @@ object AllSupportedWaitingController {
         return true
     }
 
+    @Synchronized
     fun clear() {
         mutableState.value = AllSupportedWaitingState()
     }

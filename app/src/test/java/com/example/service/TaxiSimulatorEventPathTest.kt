@@ -199,6 +199,16 @@ class TaxiSimulatorEventPathTest {
         assertEquals(0, accepts)
         assertEquals(0, rejects)
     }
+    @Test fun `service reconnect preserves waiting and keeps both scanners blocked`() {
+        AllSupportedWaitingController.enter(AcceptedTaxiProvider.JEENY, "accepted")
+        service.onServiceConnected()
+        event(card())
+        pkg = TaxiTestIdentity.PETRA_TEST
+        event(card())
+        assertTrue(AllSupportedWaitingController.current.isWaiting)
+        assertEquals(0, accepts)
+        assertEquals(0, rejects)
+    }
     @Test fun `Continue resumes Jeeny scanning without RUN`() {
         AllSupportedWaitingController.enter(AcceptedTaxiProvider.PETRA, "accepted")
         event(card())

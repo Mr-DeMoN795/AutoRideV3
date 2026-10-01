@@ -3,6 +3,7 @@ package com.example.service
 import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
+import com.example.overlay.OverlayController
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -24,11 +26,18 @@ class AllSupportedWaitingModeTest {
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        ShadowSettings.setCanDrawOverlays(true)
         AllSupportedWaitingController.clear()
         service = Robolectric.buildService(ProductShellAccessibilityService::class.java).create().get()
         service.postAcceptScheduler = { _, _ -> }
         service.petraPostAcceptScheduler = { _, _ -> }
         service.keepAliveStopper = {}
+    }
+
+    private fun overlay(): OverlayController {
+        val field = ProductShellAccessibilityService::class.java.getDeclaredField("overlayController")
+        field.isAccessible = true
+        return field.get(service) as OverlayController
     }
 
     @After
@@ -50,6 +59,8 @@ class AllSupportedWaitingModeTest {
         assertTrue(AllSupportedWaitingController.current.isWaiting)
         assertEquals(AcceptedTaxiProvider.JEENY, AllSupportedWaitingController.current.acceptedProvider)
         assertEquals("jeeny-order", AllSupportedWaitingController.current.acceptedOrderFingerprint)
+        assertTrue(overlay().isWaitingPopupOwned())
+        assertEquals(1, overlay().waitingPopupAttachCount)
     }
 
     @Test
@@ -61,6 +72,8 @@ class AllSupportedWaitingModeTest {
         assertTrue(AllSupportedWaitingController.current.isWaiting)
         assertEquals(AcceptedTaxiProvider.PETRA, AllSupportedWaitingController.current.acceptedProvider)
         assertEquals("petra-order", AllSupportedWaitingController.current.acceptedOrderFingerprint)
+        assertTrue(overlay().isWaitingPopupOwned())
+        assertEquals(1, overlay().waitingPopupAttachCount)
     }
 
     @Test
@@ -94,6 +107,7 @@ class AllSupportedWaitingModeTest {
 
         assertEquals(AcceptedTaxiProvider.JEENY, AllSupportedWaitingController.current.acceptedProvider)
         assertEquals("first", AllSupportedWaitingController.current.acceptedOrderFingerprint)
+        assertEquals(1, overlay().waitingPopupAttachCount)
     }
 
     @Test
@@ -112,9 +126,23 @@ class AllSupportedWaitingModeTest {
     @Test
     fun `STOP clears waiting state`() {
         AllSupportedWaitingController.enter(AcceptedTaxiProvider.JEENY, "order")
+        overlay().showAllSupportedWaitingPopup(AcceptedTaxiProvider.JEENY, false) {}
+        assertTrue(overlay().isWaitingPopupOwned())
 
         service.onStartCommand(Intent().setAction(ProductShellAccessibilityService.ACTION_STOP_OVERLAY), 0, 1)
 
         assertFalse(AllSupportedWaitingController.current.isWaiting)
+        assertFalse(overlay().isWaitingPopupOwned())
+    }
+
+    @Test
+    fun `service reconnect preserves waiting and restores popup`() {
+        AllSupportedWaitingController.enter(AcceptedTaxiProvider.PETRA, "order")
+
+        service.onServiceConnected()
+
+        assertTrue(AllSupportedWaitingController.current.isWaiting)
+        assertEquals(AcceptedTaxiProvider.PETRA, AllSupportedWaitingController.current.acceptedProvider)
+        assertEquals(1, overlay().waitingPopupShowRequestCount)
     }
 }

@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -26,6 +27,8 @@ import android.widget.Toast
 import com.example.bubble.BubbleHealth
 import com.example.R
 import com.example.service.CurrencyHelper
+import com.example.service.AcceptedTaxiProvider
+import com.example.ui.allSupportedWaitingCopy
 
 // Owns the product-shell floating bubble and its local conditions editor.
 // It contains presentation and persisted UI settings only.
@@ -43,6 +46,12 @@ class OverlayController(
 
     private var bubbleView: View? = null
     private var floatingDialogView: View? = null
+    private var waitingPopupView: View? = null
+
+    internal var waitingPopupShowRequestCount: Int = 0
+        private set
+    internal var waitingPopupAttachCount: Int = 0
+        private set
 
     fun showBubble(): Boolean {
         // Idempotency: a repeated START must not replace or stack an already attached bubble.
@@ -300,6 +309,165 @@ class OverlayController(
             setStroke(dp(2.5f), Color.WHITE) // White border
         }
     }
+
+    /** Shows the blocking ALL_SUPPORTED trip-waiting UI above the current taxi app. */
+    fun showAllSupportedWaitingPopup(
+        provider: AcceptedTaxiProvider,
+        isArabic: Boolean,
+        onContinue: () -> Unit
+    ): Boolean {
+        waitingPopupShowRequestCount++
+        if (waitingPopupView != null) {
+            Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_POPUP_ALREADY_VISIBLE")
+            return true
+        }
+        if (!Settings.canDrawOverlays(context)) {
+            Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_POPUP_SHOW_FAILED")
+            return false
+        }
+
+        val dp = { value: Float ->
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                value,
+                context.resources.displayMetrics
+            ).toInt()
+        }
+        val copy = allSupportedWaitingCopy(isArabic, provider)
+        val root = object : FrameLayout(context) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                return if (event.keyCode == KeyEvent.KEYCODE_BACK) true else super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            setBackgroundColor(Color.parseColor("#66000000"))
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            layoutDirection = if (isArabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            setOnClickListener { /* Outside taps are intentionally consumed. */ }
+        }
+
+        val density = context.resources.displayMetrics.density
+        val screenWidthDp = context.resources.displayMetrics.widthPixels / density
+        val cardWidth = dp((screenWidthDp - 32f).coerceAtLeast(1f).coerceAtMost(440f))
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(28f), dp(30f), dp(28f), dp(30f))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.parseColor("#FFF8E8"))
+                setStroke(dp(2f), Color.parseColor("#D89A16"))
+                cornerRadius = dp(24f).toFloat()
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                cardWidth,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            ).apply {
+                leftMargin = dp(16f)
+                rightMargin = dp(16f)
+            }
+        }
+
+        fun centeredText(textValue: String, sizeSp: Float, color: String, bold: Boolean): TextView =
+            TextView(context).apply {
+                text = textValue
+                setTextColor(Color.parseColor(color))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+
+        card.addView(centeredText(copy.title, 24f, "#332719", true).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(20f)
+        })
+        card.addView(centeredText(copy.acceptedFrom, 18f, "#332719", false).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(8f)
+        })
+        card.addView(centeredText(copy.providerName, 26f, "#8B6E45", true).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(18f)
+        })
+        card.addView(centeredText(copy.explanation, 17f, "#332719", false).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(26f)
+        })
+
+        var continueHandled = false
+        val continueButton = TextView(context).apply {
+            text = copy.continueLabel
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#8B6E45"))
+                cornerRadius = dp(16f).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52f)
+            )
+            setOnClickListener {
+                if (continueHandled) return@setOnClickListener
+                continueHandled = true
+                isEnabled = false
+                hideAllSupportedWaitingPopup()
+                onContinue()
+            }
+        }
+        card.addView(continueButton)
+        root.addView(card)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            },
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+
+        waitingPopupView = root
+        return try {
+            windowManager.addView(root, params)
+            waitingPopupAttachCount++
+            root.requestFocus()
+            Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_POPUP_SHOW")
+            true
+        } catch (e: Exception) {
+            if (waitingPopupView === root) waitingPopupView = null
+            Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_POPUP_SHOW_FAILED", e)
+            false
+        }
+    }
+
+    fun hideAllSupportedWaitingPopup() {
+        waitingPopupView?.let { owned ->
+            try {
+                windowManager.removeView(owned)
+            } catch (_: IllegalArgumentException) {
+                // Already detached.
+            } catch (_: Exception) {
+                // Teardown is best-effort and must never affect the canonical RUN state.
+            }
+            if (waitingPopupView === owned) waitingPopupView = null
+        }
+    }
+
+    internal fun isWaitingPopupOwned(): Boolean = waitingPopupView != null
 
     fun showSettingsEditor() {
         if (floatingDialogView != null) return // Already showing
@@ -1026,6 +1194,7 @@ class OverlayController(
 
     /** Detaches all product-shell overlay windows. */
     fun removeWindows() {
+        hideAllSupportedWaitingPopup()
         removeBlockedPopup()
         floatingDialogView?.let {
             try {
@@ -1036,5 +1205,9 @@ class OverlayController(
             floatingDialogView = null
         }
         removeBubble()
+    }
+
+    private companion object {
+        const val ALL_SUPPORTED_WAIT_TAG = "ALL_SUPPORTED_WAIT"
     }
 }
