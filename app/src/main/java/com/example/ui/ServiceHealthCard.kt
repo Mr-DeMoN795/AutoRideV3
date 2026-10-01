@@ -5,13 +5,18 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -29,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.service.BatteryOptimizationStatus
@@ -37,6 +43,7 @@ import com.example.service.ClickDiagnosticResult
 import com.example.service.EvidenceStatus
 import com.example.service.LastTaxiScanDiagnostic
 import com.example.service.LastTaxiScanDiagnostics
+import com.example.service.JeenyAccessibilityTreeDiagnostics
 import com.example.service.RuleDiagnosticResult
 import com.example.service.ServiceDiagnostics
 import com.example.service.ServiceHealth
@@ -70,6 +77,8 @@ fun ServiceHealthCard(
         )
     }
     var taxiDiagnostic by remember { mutableStateOf(LastTaxiScanDiagnostics.current) }
+    var jeenyTree by remember { mutableStateOf(JeenyAccessibilityTreeDiagnostics.current) }
+    var isJeenyTreeExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -77,6 +86,9 @@ fun ServiceHealthCard(
             try {
                 snapshot = ServiceDiagnostics.capture(context)
                 taxiDiagnostic = LastTaxiScanDiagnostics.current
+                if (com.example.BuildConfig.DEBUG) {
+                    jeenyTree = JeenyAccessibilityTreeDiagnostics.current
+                }
             } catch (_: Throwable) {
                 // Fail-open: keep current or null
             }
@@ -237,6 +249,117 @@ fun ServiceHealthCard(
                         color = Color.White,
                         fontSize = 13.sp
                     )
+                }
+
+                if (com.example.BuildConfig.DEBUG) {
+                    Text(
+                        text = t("شجرة إمكانية الوصول لـ Jeeny", "Jeeny Accessibility Tree"),
+                        color = HealthGold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    val currentTree = jeenyTree
+                    HealthStatusRow(
+                        t("الحالة", "Status"),
+                        if (currentTree == null) t("لم يتم الالتقاط", "Not Captured") else t("تم الالتقاط", "Captured"),
+                        if (currentTree == null) HealthMuted else HealthSuccess
+                    )
+                    if (currentTree == null) {
+                        Text(
+                            text = t("لم يتم التقاط شجرة جيني بعد", "No Jeeny tree captured yet."),
+                            color = HealthMuted,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        val capturedTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                            .format(Date(currentTree.capturedAtMs))
+                        HealthStatusRow(t("الحزمة", "Package"), currentTree.packageName, HealthMuted)
+                        HealthStatusRow(t("وقت الالتقاط", "Captured"), capturedTime, HealthMuted)
+                        HealthStatusRow(t("العقد", "Nodes"), currentTree.nodes.size.toString(), Color.White)
+                        HealthStatusRow(
+                            t("مقتطعة", "Truncated"),
+                            if (currentTree.truncated) t("نعم", "YES") else t("لا", "NO"),
+                            if (currentTree.truncated) HealthWarning else HealthSuccess
+                        )
+                    }
+                    Text(
+                        text = t(
+                            "تنبيه الخصوصية: قد تحتوي الشجرة على بيانات الراكب والموقع والرحلة. يتم إخفاء حقول كلمات المرور.",
+                            "Privacy: the tree may contain passenger, location, and trip details. Password fields are redacted."
+                        ),
+                        color = HealthWarning,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                    OutlinedButton(
+                        onClick = { isJeenyTreeExpanded = !isJeenyTreeExpanded },
+                        enabled = currentTree != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, Color(0xFF28323A))
+                    ) {
+                        Text(
+                            text = if (isJeenyTreeExpanded) t("إخفاء الشجرة", "Hide Tree View") else t("عرض الشجرة", "Tree View"),
+                            color = Color.White,
+                            fontSize = 13.sp
+                        )
+                    }
+                    if (isJeenyTreeExpanded && currentTree != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState())
+                                .padding(8.dp)
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = JeenyAccessibilityTreeDiagnostics.generateReport(currentTree),
+                                    color = Color.White,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    val report = JeenyAccessibilityTreeDiagnostics.generateReport(currentTree)
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Jeeny Accessibility Tree", report))
+                                    Toast.makeText(
+                                        context,
+                                        t("تم نسخ شجرة إمكانية الوصول لـ Jeeny", "Jeeny accessibility tree copied"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } catch (_: Throwable) {}
+                            },
+                            enabled = currentTree != null,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Color(0xFF28323A))
+                        ) {
+                            Text(t("نسخ الشجرة", "Copy Tree"), color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                JeenyAccessibilityTreeDiagnostics.clear()
+                                jeenyTree = null
+                                isJeenyTreeExpanded = false
+                            },
+                            enabled = currentTree != null,
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Color(0xFF28323A))
+                        ) {
+                            Text(t("مسح الشجرة", "Clear Tree"), color = Color.White, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }

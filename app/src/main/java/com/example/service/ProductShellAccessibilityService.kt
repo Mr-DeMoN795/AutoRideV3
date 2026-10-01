@@ -1786,6 +1786,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 priceMinorUnits = priceMinorUnits
             )
         ) {
+            JeenyAccessibilityTreeDiagnostics.recordIfMeaningful(
+                root = root,
+                acceptFound = acceptCandidate != null,
+                etaFound = etaMinutes != null,
+                priceFound = priceMinorUnits != null,
+                orderContainerFound = provisionalOrderContainerFound,
+                getChildren = getChildren
+            )
             LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
@@ -1815,6 +1823,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
             destinationAnchor = destinationAnchorCandidate,
             getParent = getParent
         ) ?: run {
+            JeenyAccessibilityTreeDiagnostics.recordIfMeaningful(
+                root = root,
+                acceptFound = true,
+                etaFound = true,
+                priceFound = priceMinorUnits != null,
+                orderContainerFound = false,
+                getChildren = getChildren
+            )
             LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
@@ -1853,6 +1869,15 @@ class ProductShellAccessibilityService : AccessibilityService() {
             orderIdentity = null,
             acceptAvailable = true,
             rejectAvailable = rejectAvailable
+        )
+
+        JeenyAccessibilityTreeDiagnostics.recordIfMeaningful(
+            root = root,
+            acceptFound = true,
+            etaFound = true,
+            priceFound = priceMinorUnits != null,
+            orderContainerFound = true,
+            getChildren = getChildren
         )
 
         return JeenyScanResult(
