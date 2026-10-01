@@ -178,6 +178,7 @@ class OrderScopedFareRecognitionTest {
         val result = scan(tree)
         assertNotNull(result)
         assertEquals(202, result!!.order.priceMinorUnits)
+        assertEquals(PriceSourceDiagnostic.SCOPED_FALLBACK, result.priceSource)
         assertEquals(5, result.order.etaMinutes)
         assertTrue(OrderMatcher.matches(result.order, settings))
         val action = service.executeJeenyAction(
@@ -201,7 +202,9 @@ class OrderScopedFareRecognitionTest {
             offerPrice = "JOD 2.02",
             priceId = "me.com.easytaxista:id/tv_estimated_fare"
         )
-        assertEquals(202, scan(tree)!!.order.priceMinorUnits)
+        val result = scan(tree)!!
+        assertEquals(202, result.order.priceMinorUnits)
+        assertEquals(PriceSourceDiagnostic.EXACT_FARE_ID, result.priceSource)
         assertTrue(ProductShellAccessibilityService.isAuthoritativeJeenyPriceEvidence(
             "me.com.easytaxista:id/tv_estimated_fare", "JOD 2.02"
         ))

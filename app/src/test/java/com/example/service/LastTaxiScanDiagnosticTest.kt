@@ -199,11 +199,12 @@ class LastTaxiScanDiagnosticTest {
     }
 
     @Test fun `copy report contains diagnostic fields and formatted values`() {
-        val report = LastTaxiScanDiagnostics.generateReport(success())
+        val report = LastTaxiScanDiagnostics.generateReport(success().copy(priceSource = PriceSourceDiagnostic.EXACT_FARE_ID))
         assertTrue(report.contains("Provider: Jeeny"))
         assertTrue(report.contains("Price: 2.02 JOD"))
         assertTrue(report.contains("ETA: 5 min"))
         assertTrue(report.contains("Payment: CASH"))
+        assertTrue(report.contains("Price Source: EXACT_FARE_ID"))
         assertTrue(report.contains("Matcher: PASS"))
     }
 

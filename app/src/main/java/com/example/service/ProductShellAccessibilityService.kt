@@ -1552,6 +1552,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         var etaMinutes: Int? = null
         var priceMinorUnits: Int? = null
+        var priceSource = PriceSourceDiagnostic.NOT_FOUND
         val paymentMethod = PaymentMethodAccumulator()
         val approvedNodes = mutableListOf<AccessibilityNodeInfo>()
 
@@ -1624,6 +1625,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         if (parsed != null) {
                             priceMinorUnits = parsed
                             priceCandidate = node
+                            priceSource = if (OfferSignalResolver.resourceSuffix(node.viewIdResourceName) == "tv_estimated_fare") {
+                                PriceSourceDiagnostic.EXACT_FARE_ID
+                            } else {
+                                PriceSourceDiagnostic.SCOPED_FALLBACK
+                            }
                         }
                     }
                     if (etaMinutes == null &&
@@ -1669,6 +1675,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         if (parsed != null) {
                             priceMinorUnits = parsed
                             priceCandidate = node
+                            priceSource = if (OfferSignalResolver.resourceSuffix(node.viewIdResourceName) == "tv_estimated_fare") {
+                                PriceSourceDiagnostic.EXACT_FARE_ID
+                            } else {
+                                PriceSourceDiagnostic.SCOPED_FALLBACK
+                            }
                         }
                     }
                     if (etaMinutes == null &&
@@ -1761,20 +1772,32 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (priceMinorUnits == null && acceptCandidate != null && etaCandidate != null) {
-            val fareSearch = findScopedJeenyPriceCandidate(
-                acceptNode = acceptCandidate!!,
-                etaNode = etaCandidate!!,
-                approvedNodes = approvedNodes,
+        if (acceptCandidate != null && etaCandidate != null) {
+            val knownFare = findJeenyPriceByKnownViews(
+                root = root,
                 getParent = getParent,
                 getChildren = getChildren
             )
-            provisionalOrderContainerFound = fareSearch.provisionalContainer != null
-            fareSearch.priceNode?.let { scopedPriceNode ->
-                val raw = scopedPriceNode.text?.toString()
-                    ?: scopedPriceNode.contentDescription?.toString()
-                priceMinorUnits = parsePriceMinorUnits(raw)
-                priceCandidate = scopedPriceNode
+            if (knownFare != null) {
+                priceMinorUnits = knownFare.priceMinorUnits
+                priceCandidate = knownFare.priceNode
+                priceSource = knownFare.source
+            } else if (priceMinorUnits == null) {
+                val fareSearch = findScopedJeenyPriceCandidate(
+                    acceptNode = acceptCandidate!!,
+                    etaNode = etaCandidate!!,
+                    approvedNodes = approvedNodes,
+                    getParent = getParent,
+                    getChildren = getChildren
+                )
+                provisionalOrderContainerFound = fareSearch.provisionalContainer != null
+                fareSearch.priceNode?.let { scopedPriceNode ->
+                    val raw = scopedPriceNode.text?.toString()
+                        ?: scopedPriceNode.contentDescription?.toString()
+                    priceMinorUnits = parsePriceMinorUnits(raw)
+                    priceCandidate = scopedPriceNode
+                    priceSource = PriceSourceDiagnostic.SCOPED_FALLBACK
+                }
             }
         }
 
@@ -1786,14 +1809,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 priceMinorUnits = priceMinorUnits
             )
         ) {
-            JeenyAccessibilityTreeDiagnostics.recordIfMeaningful(
-                root = root,
-                acceptFound = acceptCandidate != null,
-                etaFound = etaMinutes != null,
-                priceFound = priceMinorUnits != null,
-                orderContainerFound = provisionalOrderContainerFound,
-                getChildren = getChildren
-            )
             LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
@@ -1804,7 +1819,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     priceMinorUnits = priceMinorUnits,
                     etaMinutes = etaMinutes,
                     containerFound = provisionalOrderContainerFound,
-                    paymentMethod = paymentMethod.value
+                    paymentMethod = paymentMethod.value,
+                    priceSource = priceSource
                 )
             )
             return null
@@ -1823,14 +1839,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
             destinationAnchor = destinationAnchorCandidate,
             getParent = getParent
         ) ?: run {
-            JeenyAccessibilityTreeDiagnostics.recordIfMeaningful(
-                root = root,
-                acceptFound = true,
-                etaFound = true,
-                priceFound = priceMinorUnits != null,
-                orderContainerFound = false,
-                getChildren = getChildren
-            )
             LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
@@ -1841,7 +1849,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     priceMinorUnits = priceMinorUnits,
                     etaMinutes = etaMinutes,
                     containerFound = false,
-                    paymentMethod = paymentMethod.value
+                    paymentMethod = paymentMethod.value,
+                    priceSource = priceSource
                 )
             )
             return null
@@ -1871,15 +1880,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
             rejectAvailable = rejectAvailable
         )
 
-        JeenyAccessibilityTreeDiagnostics.recordIfMeaningful(
-            root = root,
-            acceptFound = true,
-            etaFound = true,
-            priceFound = priceMinorUnits != null,
-            orderContainerFound = true,
-            getChildren = getChildren
-        )
-
         return JeenyScanResult(
             order = orderSnapshot,
             blockedMatch = blockedMatch,
@@ -1887,7 +1887,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
             rejectNode = validatedRejectNode,
             orderContainer = orderContainer,
             packageName = root.packageName?.toString(),
-            paymentMethod = paymentMethod.value
+            paymentMethod = paymentMethod.value,
+            priceSource = priceSource
         )
     }
 
@@ -2074,7 +2075,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 rejectFound = result.rejectNode != null,
                 containerFound = true,
                 blocked = result.blocked,
-                paymentMethod = result.paymentMethod
+                paymentMethod = result.paymentMethod,
+                priceSource = result.priceSource
             )
         )
         if (result.blockedMatch != null) {
@@ -2947,7 +2949,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val rejectNode: AccessibilityNodeInfo?,
         val orderContainer: AccessibilityNodeInfo,
         val packageName: String? = null,
-        val paymentMethod: PaymentMethodDiagnostic = PaymentMethodDiagnostic.NOT_FOUND
+        val paymentMethod: PaymentMethodDiagnostic = PaymentMethodDiagnostic.NOT_FOUND,
+        val priceSource: PriceSourceDiagnostic = PriceSourceDiagnostic.NOT_FOUND
     ) {
         val blocked: Boolean get() = blockedMatch != null
     }
@@ -3011,6 +3014,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val MAX_JEENY_SOURCE_VISITED_NODES = 64
         const val MAX_JEENY_VISITED_NODES = 256
         const val MAX_JEENY_FARE_SCOPE_EXPANSIONS = 2
+        const val MAX_JEENY_KNOWN_FARE_CONTAINER_NODES = 32
         const val MAX_JEENY_FALLBACK_WINDOWS = 8
         const val MAX_ORDER_ANCESTOR_DEPTH = 12
         const val MAX_LOCATION_SCOPE_ANCESTOR_DEPTH = 4
@@ -3051,6 +3055,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val ID_PETRA_DROP_OFF_LOCATION_DESCRIPTION_LABEL = "com.PetraRide_Captain:id/drop_off_location_description_label"
         const val ID_PETRA_ACCEPT_BUTTON = "com.PetraRide_Captain:id/accept_button"
         const val ID_PETRA_REJECT_BUTTON = "com.PetraRide_Captain:id/reject_button"
+
+        const val ID_JEENY_ESTIMATED_FARE = "me.com.easytaxista:id/tv_estimated_fare"
+        const val ID_JEENY_FARE_CONTAINER = "me.com.easytaxista:id/cv_estimated_fare_distance_ride_offer"
 
         private val RELEVANT_PREF_KEYS = setOf(
             "price_condition",
@@ -3420,6 +3427,137 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 suffix == "trip_price" ||
                 suffix == "order_price"
             return authoritativeId || (!raw.isNullOrBlank() && isJeenyPriceLabel(raw))
+        }
+
+        internal data class KnownJeenyFareResult(
+            val priceNode: AccessibilityNodeInfo,
+            val priceMinorUnits: Int,
+            val source: PriceSourceDiagnostic,
+            val visitedContainerNodes: Int
+        )
+
+        internal fun findJeenyPriceByKnownViews(
+            root: AccessibilityNodeInfo,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+            getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
+            findByViewId: (AccessibilityNodeInfo, String) -> List<AccessibilityNodeInfo> = { queryRoot, id ->
+                try {
+                    queryRoot.findAccessibilityNodeInfosByViewId(id)?.toList().orEmpty()
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+        ): KnownJeenyFareResult? {
+            // The direct APK resource lookup is intentionally restricted to the real Jeeny package.
+            if (root.packageName?.toString() != JEENY_PACKAGE) return null
+
+            val exactFareNodes = findByViewId(root, ID_JEENY_ESTIMATED_FARE)
+            for (node in exactFareNodes) {
+                if (node.viewIdResourceName != ID_JEENY_ESTIMATED_FARE ||
+                    !isValidKnownJeenyFareNode(node, getParent)
+                ) continue
+                parseNodePrice(node)?.let { minorUnits ->
+                    return KnownJeenyFareResult(
+                        priceNode = node,
+                        priceMinorUnits = minorUnits,
+                        source = PriceSourceDiagnostic.EXACT_FARE_ID,
+                        visitedContainerNodes = 0
+                    )
+                }
+            }
+
+            val fareContainers = findByViewId(root, ID_JEENY_FARE_CONTAINER)
+            for (container in fareContainers) {
+                if (container.viewIdResourceName != ID_JEENY_FARE_CONTAINER ||
+                    !isValidKnownJeenyFareNode(container, getParent)
+                ) continue
+                val nodes = boundedJeenyFareContainerNodes(container, getChildren)
+
+                nodes.firstOrNull {
+                    OfferSignalResolver.resourceSuffix(it.viewIdResourceName) == "tv_estimated_fare" &&
+                        isValidKnownJeenyFareNode(it, getParent) && parseNodePrice(it) != null
+                }?.let { exactNode ->
+                    return KnownJeenyFareResult(
+                        exactNode,
+                        parseNodePrice(exactNode)!!,
+                        PriceSourceDiagnostic.EXACT_FARE_ID,
+                        nodes.size
+                    )
+                }
+
+                nodes.firstOrNull { node ->
+                    isValidKnownJeenyFareNode(node, getParent) &&
+                        parseNodePrice(node) != null &&
+                        (listOf(node.text?.toString(), node.contentDescription?.toString()).any { raw ->
+                            isAuthoritativeJeenyPriceEvidence(node.viewIdResourceName, raw)
+                        } || OfferSignalResolver.resolve(
+                            node.viewIdResourceName,
+                            node.text?.toString(),
+                            node.contentDescription?.toString()
+                        ) == OfferSignal.PRICE)
+                }?.let { authoritativeNode ->
+                    return KnownJeenyFareResult(
+                        authoritativeNode,
+                        parseNodePrice(authoritativeNode)!!,
+                        PriceSourceDiagnostic.FARE_CONTAINER,
+                        nodes.size
+                    )
+                }
+
+                nodes.firstOrNull { node ->
+                    isValidKnownJeenyFareNode(node, getParent) &&
+                        OfferSignalResolver.isCurrencyBackedPriceCandidate(
+                            valueNode = node,
+                            orderContainer = container,
+                            expectedProvider = TaxiProviderIdentity.JEENY,
+                            getParent = getParent,
+                            getChildren = getChildren
+                        )
+                }?.let { currencyNode ->
+                    return KnownJeenyFareResult(
+                        currencyNode,
+                        parseNodePrice(currencyNode)!!,
+                        PriceSourceDiagnostic.FARE_CONTAINER,
+                        nodes.size
+                    )
+                }
+            }
+            return null
+        }
+
+        private fun boundedJeenyFareContainerNodes(
+            container: AccessibilityNodeInfo,
+            getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)?
+        ): List<AccessibilityNodeInfo> {
+            val pending = ArrayDeque<AccessibilityNodeInfo>()
+            val nodes = ArrayList<AccessibilityNodeInfo>(MAX_JEENY_KNOWN_FARE_CONTAINER_NODES)
+            pending.add(container)
+            while (pending.isNotEmpty() && nodes.size < MAX_JEENY_KNOWN_FARE_CONTAINER_NODES) {
+                val node = pending.removeFirst()
+                if (TaxiTestIdentity.packageName(node.packageName?.toString()) != JEENY_PACKAGE) continue
+                nodes.add(node)
+                val children = getChildren?.invoke(node)
+                    ?: (0 until node.childCount).mapNotNull { node.getChild(it) }
+                for (child in children) pending.add(child)
+            }
+            return nodes
+        }
+
+        private fun isValidKnownJeenyFareNode(
+            node: AccessibilityNodeInfo,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
+        ): Boolean {
+            if (TaxiTestIdentity.packageName(node.packageName?.toString()) != JEENY_PACKAGE ||
+                !node.isVisibleToUser || !node.isEnabled || isInsideJeenyHeaderScope(node, getParent)
+            ) return false
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            return !bounds.isEmpty && bounds.width() > 0 && bounds.height() > 0
+        }
+
+        private fun parseNodePrice(node: AccessibilityNodeInfo): Int? {
+            parsePriceMinorUnits(node.text?.toString())?.let { return it }
+            return parsePriceMinorUnits(node.contentDescription?.toString())
         }
 
         internal fun isInsideJeenyHeaderScope(

@@ -16,6 +16,7 @@ enum class RuleDiagnosticResult { PASS, FAIL, NOT_EVALUATED, NOT_REQUIRED }
 enum class ClickDiagnosticResult { SUCCESS, FAILED, NOT_TRIED }
 enum class PaymentMethodDiagnostic { CASH, CARD, NOT_FOUND }
 enum class FinalTaxiActionDiagnostic { ACCEPT, REJECT, NONE }
+enum class PriceSourceDiagnostic { EXACT_FARE_ID, FARE_CONTAINER, SCOPED_FALLBACK, NOT_FOUND }
 
 enum class TaxiScanFailureReason {
     NONE,
@@ -49,6 +50,7 @@ data class LastTaxiScanDiagnostic(
     val rejectStatus: EvidenceStatus,
     val priceFound: Boolean,
     val priceMinorUnits: Int?,
+    val priceSource: PriceSourceDiagnostic? = null,
     val etaFound: Boolean,
     val etaMinutes: Int?,
     val paymentMethod: PaymentMethodDiagnostic,
@@ -120,6 +122,7 @@ object LastTaxiScanDiagnostics {
             appendLine("Reject: ${evidence(diagnostic.rejectStatus)}")
             appendLine("Price: $price")
             appendLine("Price Minor Units: ${diagnostic.priceMinorUnits ?: "NOT FOUND"}")
+            appendLine("Price Source: ${diagnostic.priceSource ?: "NOT APPLICABLE"}")
             appendLine("ETA: $eta")
             appendLine("Payment: ${diagnostic.paymentMethod}")
             appendLine("Order Container: ${evidence(diagnostic.orderContainerStatus)}")
@@ -203,7 +206,8 @@ object TaxiScanDiagnosticFactory {
         rejectFound: Boolean,
         containerFound: Boolean,
         blocked: Boolean,
-        paymentMethod: PaymentMethodDiagnostic
+        paymentMethod: PaymentMethodDiagnostic,
+        priceSource: PriceSourceDiagnostic? = null
     ): LastTaxiScanDiagnostic {
         val canEvaluate = OrderMatcher.canEvaluate(order, settings)
         val matches = canEvaluate && OrderMatcher.matches(order, settings)
@@ -215,6 +219,7 @@ object TaxiScanDiagnosticFactory {
             rejectStatus = if (rejectFound) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
             priceFound = order.priceMinorUnits != null,
             priceMinorUnits = order.priceMinorUnits,
+            priceSource = priceSource,
             etaFound = order.etaMinutes != null,
             etaMinutes = order.etaMinutes,
             paymentMethod = paymentMethod,
@@ -237,7 +242,8 @@ object TaxiScanDiagnosticFactory {
         priceMinorUnits: Int?,
         etaMinutes: Int?,
         containerFound: Boolean,
-        paymentMethod: PaymentMethodDiagnostic
+        paymentMethod: PaymentMethodDiagnostic,
+        priceSource: PriceSourceDiagnostic? = null
     ): LastTaxiScanDiagnostic {
         val priceRequired = settings.priceCondition.isEnabled && settings.priceCondition.thresholdMinorUnits != null
         val reason = when {
@@ -255,6 +261,7 @@ object TaxiScanDiagnosticFactory {
             rejectStatus = if (rejectFound) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
             priceFound = priceMinorUnits != null,
             priceMinorUnits = priceMinorUnits,
+            priceSource = priceSource,
             etaFound = etaMinutes != null,
             etaMinutes = etaMinutes,
             paymentMethod = paymentMethod,
