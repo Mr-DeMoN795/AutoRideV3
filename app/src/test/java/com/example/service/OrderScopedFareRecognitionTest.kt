@@ -271,14 +271,9 @@ class OrderScopedFareRecognitionTest {
         }
     }
 
-    @Test fun `fare is found exactly two ancestors above action scope`() {
+    @Test fun `fare remains discoverable beyond the former two ancestor scope`() {
         assertEquals(329, scan(expandedTree(expansionDepth = 2))!!.order.priceMinorUnits)
-    }
-
-    @Test fun `fare search stops beyond two ancestor expansions`() {
-        val result = scan(expandedTree(expansionDepth = 3))
-        assertNull(result)
-        assertEquals(TaxiScanFailureReason.PRICE_NOT_FOUND, LastTaxiScanDiagnostics.current!!.failureReason)
+        assertEquals(329, scan(expandedTree(expansionDepth = 3))!!.order.priceMinorUnits)
     }
 
     @Test fun `known Jeeny fare area is preferred within expanded scope`() {

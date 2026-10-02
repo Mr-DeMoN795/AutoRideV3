@@ -159,10 +159,12 @@ internal object JeenyPriceCandidateResolver {
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
     ): Boolean {
         val scope = smallestSharedAncestor(candidate, acceptNode, getParent) ?: return false
-        // A shared screen root is not enough correlation: it would admit header/wallet or sibling-card fares.
+        // A shared scan root alone is not enough correlation; header nodes are excluded separately above.
         if (scope == scanRoot) return false
         val acceptDistance = ancestorDistance(acceptNode, scope, getParent) ?: return false
-        return acceptDistance <= ProductShellAccessibilityService.MAX_JEENY_FARE_SCOPE_EXPANSIONS + 1
+        // Accessibility wrappers can be deeper than the old fare-scope heuristic; stay within the existing
+        // bounded order-ancestor limit, then let currency evidence and Accept-relative distance rank fares.
+        return acceptDistance <= ProductShellAccessibilityService.MAX_ORDER_ANCESTOR_DEPTH
     }
 
     private fun ancestorDistance(

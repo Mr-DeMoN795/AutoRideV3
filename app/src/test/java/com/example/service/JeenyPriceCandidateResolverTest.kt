@@ -359,9 +359,9 @@ class JeenyPriceCandidateResolverTest {
         assertNull(JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, exactFare), accept, { exactParents[it] }))
     }
 
-    @Test fun `two scope expansions remain allowed and three remain rejected`() {
+    @Test fun `deeper action wrappers remain within bounded Jeeny order scope`() {
         assertEquals(202, resolve(cardTree(listOf(node(text = "JOD 2.02")), actionWrappers = 1))!!.minorUnits)
-        assertNull(resolve(cardTree(listOf(node(text = "JOD 2.02")), actionWrappers = 2)))
+        assertEquals(202, resolve(cardTree(listOf(node(text = "JOD 2.02")), actionWrappers = 2))!!.minorUnits)
     }
 
     @Test fun `real card cases resolve ETA price and Accept`() {
