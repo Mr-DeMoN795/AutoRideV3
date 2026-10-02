@@ -1742,12 +1742,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (acceptCandidate != null && etaCandidate != null) {
+        if (acceptCandidate != null) {
             val resolvedPrice = JeenyPriceCandidateResolver.resolveNearestToAccept(
                 scanRoot = root,
                 approvedNodes = approvedNodes,
                 acceptNode = acceptCandidate!!,
-                etaNode = etaCandidate!!,
                 getParent = getParent,
             )
             if (resolvedPrice != null) {

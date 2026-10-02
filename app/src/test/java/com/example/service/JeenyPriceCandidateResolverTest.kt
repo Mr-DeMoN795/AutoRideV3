@@ -93,7 +93,6 @@ class JeenyPriceCandidateResolverTest {
         scanRoot = tree.root,
         approvedNodes = tree.nodes,
         acceptNode = tree.accept,
-        etaNode = tree.eta,
         getParent = { tree.parents[it] }
     )
 
@@ -101,14 +100,7 @@ class JeenyPriceCandidateResolverTest {
         scanRoot = tree.root,
         approvedNodes = tree.nodes,
         acceptNode = tree.accept,
-        etaNode = tree.eta,
         getParent = { tree.parents[it] },
-        findByText = { _, query ->
-            tree.nodes.filter { candidate ->
-                listOfNotNull(candidate.text?.toString(), candidate.contentDescription?.toString())
-                    .any { it.contains(query, ignoreCase = true) }
-            }
-        }
     )
 
     private fun splitMeasurementTree(
@@ -228,6 +220,23 @@ class JeenyPriceCandidateResolverTest {
         assertEquals(195, resolveSpatially(tree)!!.minorUnits)
     }
 
+    @Test fun `price resolver selects order fare without ETA node or argument`() {
+        val order = node(text = "JOD 2.02").apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+        val tree = cardTree(listOf(order))
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+
+        val result = JeenyPriceCandidateResolver.resolveNearestToAccept(
+            scanRoot = tree.root,
+            approvedNodes = tree.nodes.filterNot { it == tree.eta },
+            acceptNode = tree.accept,
+            getParent = { tree.parents[it] }
+        )
+
+        assertNotNull(result)
+        assertEquals(202, result!!.minorUnits)
+        assertEquals(order, result.node)
+    }
+
     @Test fun `distance fragment near Accept is not selected as currency backed fare`() {
         val distanceAmount = node(text = "2.1").apply { setBoundsInScreen(Rect(10, 740, 100, 780)) }
         val distanceUnit = node(text = "km").apply { setBoundsInScreen(Rect(110, 740, 180, 780)) }
@@ -345,9 +354,9 @@ class JeenyPriceCandidateResolverTest {
         val genericFare = node(text = "JOD 2.02")
         val exactFare = node(text = "JOD 2.02", id = "me.com.easytaxista:id/tv_estimated_fare")
         val baseParents = mapOf(action to root, accept to action, eta to action, genericFare to root)
-        assertNull(JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, genericFare), accept, eta, { baseParents[it] }))
+        assertNull(JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, genericFare), accept, { baseParents[it] }))
         val exactParents = baseParents + (exactFare to root)
-        assertNull(JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, exactFare), accept, eta, { exactParents[it] }))
+        assertNull(JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, exactFare), accept, { exactParents[it] }))
     }
 
     @Test fun `two scope expansions remain allowed and three remain rejected`() {

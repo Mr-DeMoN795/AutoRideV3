@@ -28,34 +28,20 @@ internal object JeenyPriceCandidateResolver {
         "^(?:km|kilometer|kilometre|min|mins|minute|minutes|كم|كيلومتر|دقيقة|دقائق)$",
         RegexOption.IGNORE_CASE
     )
-    private val currencySearchLabels = listOf("JOD", "JD", "د.أ", "د.ا", "دينار", "دينار أردني")
     private val currencyTokenRegex = Regex("\\b(?:JOD|JD)\\b|د\\.أ|د\\.ا|دينار(?:\\s+أردني)?", RegexOption.IGNORE_CASE)
 
     fun resolveNearestToAccept(
         scanRoot: AccessibilityNodeInfo,
         approvedNodes: List<AccessibilityNodeInfo>,
         acceptNode: AccessibilityNodeInfo,
-        etaNode: AccessibilityNodeInfo,
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
-        findByText: (AccessibilityNodeInfo, String) -> List<AccessibilityNodeInfo> = { root, label ->
-            try {
-                root.findAccessibilityNodeInfosByText(label)?.toList().orEmpty()
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        }
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
     ): JeenyPriceResult? {
         val acceptBounds = Rect()
         acceptNode.getBoundsInScreen(acceptBounds)
         if (acceptBounds.isEmpty) return null
 
-        val currencyNodes = linkedSetOf<AccessibilityNodeInfo>()
-        for (label in currencySearchLabels) {
-            currencyNodes += findByText(scanRoot, label)
-        }
-        // Robolectric and some providers omit text-search results; approved nodes are still the bounded
-        // set collected by the existing scan and provide a safe fallback candidate pool.
-        currencyNodes += approvedNodes.filter { node ->
+        // Price candidates come only from the existing bounded Jeeny scan, never a second tree search.
+        val currencyNodes = approvedNodes.filter { node ->
             rawValues(node).any { raw ->
                 OfferSignalResolver.isCurrencyLabel(raw) || isCurrencyBackedFare(raw)
             }
@@ -71,7 +57,7 @@ internal object JeenyPriceCandidateResolver {
             for (raw in currencyValues) {
                 if (!isCurrencyBackedFare(raw)) continue
                 val amount = parse(raw) ?: continue
-                if (!sharesOfferScope(currencyNode, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = false)) continue
+                if (!sharesAcceptScope(currencyNode, acceptNode, scanRoot, getParent)) continue
                 val distance = screenDistanceFromAccept(currencyNode, acceptBounds) ?: continue
                 if (distance < bestDistance) {
                     bestDistance = distance
@@ -96,7 +82,7 @@ internal object JeenyPriceCandidateResolver {
                 if (!OfferSignalResolver.isCurrencyBackedAmount(reconstructed)) continue
                 val amount = parse(reconstructed) ?: continue
                 if (!isApprovedCandidateNode(amountFragment.node, getParent) ||
-                    !sharesOfferScope(amountFragment.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = false)
+                    !sharesAcceptScope(amountFragment.node, acceptNode, scanRoot, getParent)
                 ) continue
                 val distance = screenDistanceFromAccept(amountFragment.node, acceptBounds) ?: continue
                 if (distance < bestDistance) {
@@ -126,13 +112,11 @@ internal object JeenyPriceCandidateResolver {
         scanRoot: AccessibilityNodeInfo,
         approvedNodes: List<AccessibilityNodeInfo>,
         acceptNode: AccessibilityNodeInfo,
-        etaNode: AccessibilityNodeInfo,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
     ): JeenyPriceResult? = resolveNearestToAccept(
         scanRoot = scanRoot,
         approvedNodes = approvedNodes,
         acceptNode = acceptNode,
-        etaNode = etaNode,
         getParent = getParent
     )
 
@@ -168,24 +152,32 @@ internal object JeenyPriceCandidateResolver {
                 ?.let { it.distance <= maximumDistance } == true
     }
 
-    private fun sharesOfferScope(
+    private fun sharesAcceptScope(
         candidate: AccessibilityNodeInfo,
         acceptNode: AccessibilityNodeInfo,
-        etaNode: AccessibilityNodeInfo,
         scanRoot: AccessibilityNodeInfo,
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?,
-        allowBroadRoot: Boolean
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
     ): Boolean {
-        var scope = smallestSharedAncestor(acceptNode, etaNode, getParent) ?: return false
-        var expansions = 0
-        while (expansions <= ProductShellAccessibilityService.MAX_JEENY_FARE_SCOPE_EXPANSIONS) {
-            if (isDescendantOf(candidate, scope, getParent)) {
-                return allowBroadRoot || scope != scanRoot
-            }
-            scope = getParent(scope) ?: return false
-            expansions++
+        val scope = smallestSharedAncestor(candidate, acceptNode, getParent) ?: return false
+        // A shared screen root is not enough correlation: it would admit header/wallet or sibling-card fares.
+        if (scope == scanRoot) return false
+        val acceptDistance = ancestorDistance(acceptNode, scope, getParent) ?: return false
+        return acceptDistance <= ProductShellAccessibilityService.MAX_JEENY_FARE_SCOPE_EXPANSIONS + 1
+    }
+
+    private fun ancestorDistance(
+        node: AccessibilityNodeInfo,
+        ancestor: AccessibilityNodeInfo,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
+    ): Int? {
+        var current: AccessibilityNodeInfo? = node
+        var distance = 0
+        while (current != null && distance <= ProductShellAccessibilityService.MAX_ORDER_ANCESTOR_DEPTH) {
+            if (current == ancestor) return distance
+            current = getParent(current)
+            distance++
         }
-        return false
+        return null
     }
 
     private fun smallestSharedAncestor(

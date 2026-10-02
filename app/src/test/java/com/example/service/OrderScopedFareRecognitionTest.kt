@@ -221,6 +221,18 @@ class OrderScopedFareRecognitionTest {
         assertEquals(TaxiScanFailureReason.PRICE_NOT_FOUND, diagnostic.failureReason)
     }
 
+    @Test fun `price is diagnosed without ETA while incomplete offer remains non-actionable`() {
+        val result = scan(jeenyTree(offerPrice = "JOD 2.02", includeEta = false))
+
+        assertNull(result)
+        val diagnostic = LastTaxiScanDiagnostics.current
+        assertNotNull(diagnostic)
+        assertTrue(diagnostic!!.priceFound)
+        assertEquals(202, diagnostic.priceMinorUnits)
+        assertFalse(diagnostic.etaFound)
+        assertEquals(TaxiScanFailureReason.ETA_NOT_FOUND, diagnostic.failureReason)
+    }
+
     @Test fun `first global JOD loses to later scoped offer JOD`() {
         assertEquals(525, scan(jeenyTree(wallet = "JOD 2.30", offerPrice = "JOD 5.25"))!!.order.priceMinorUnits)
     }
