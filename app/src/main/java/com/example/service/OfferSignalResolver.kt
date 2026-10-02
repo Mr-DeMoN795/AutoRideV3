@@ -58,7 +58,7 @@ internal object OfferSignalResolver {
     private val currencyLabels = setOf(
         "jod", "j.o.d", "jd", "د.أ", "د.ا", "دينار", "دينار أردني", "jordanian dinar"
     )
-    private const val AMOUNT_PATTERN = "\\d+(?:[.,]\\d{1,2})?"
+    private const val AMOUNT_PATTERN = "\\d+(?:[.,]\\d{1,3})?"
     private val currencyPattern = currencyLabels
         .sortedByDescending(String::length)
         .joinToString("|") { Regex.escape(it) }
@@ -151,9 +151,12 @@ internal object OfferSignalResolver {
         return rawSuffix.replace(Regex("[_-]+"), "_").trim('_')
     }
 
+    private val BIDI_AND_SPACE_REGEX = Regex("[\\u200E\\u200F\\u200B\\u202A-\\u202E\\u2066-\\u2069\\uFEFF\\u00A0]")
+
     private fun normalizeLabel(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        return raw.trim().lowercase().replace(Regex("\\s+"), " ")
+        val cleaned = raw.replace(BIDI_AND_SPACE_REGEX, " ")
+        return cleaned.trim().lowercase().replace(Regex("\\s+"), " ")
     }
 
     private fun normalizeDigitsAndDecimal(raw: String?): String? {

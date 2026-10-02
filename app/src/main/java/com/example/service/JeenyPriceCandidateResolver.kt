@@ -97,9 +97,12 @@ internal object JeenyPriceCandidateResolver {
     private fun rawValues(node: AccessibilityNodeInfo): List<String> =
         listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).filter { it.isNotBlank() }
 
-    private fun isCurrencyBackedFare(raw: String): Boolean =
-        OfferSignalResolver.isCurrencyBackedAmount(raw) ||
-            (ProductShellAccessibilityService.isJeenyPriceLabel(raw) && currencyTokenRegex.containsMatchIn(raw))
+    private fun isCurrencyBackedFare(raw: String): Boolean {
+        if (ProductShellAccessibilityService.isJeenyWalletOrBalanceText(raw)) return false
+        if (OfferSignalResolver.isCurrencyBackedAmount(raw)) return true
+        val normalized = CurrencyHelper.toEnglishDigits(raw)
+        return currencyTokenRegex.containsMatchIn(normalized) && parse(normalized) != null
+    }
 
     private fun screenDistanceFromAccept(node: AccessibilityNodeInfo, acceptBounds: Rect): Long? {
         val priceBounds = Rect()
@@ -159,12 +162,30 @@ internal object JeenyPriceCandidateResolver {
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
     ): Boolean {
         val scope = smallestSharedAncestor(candidate, acceptNode, getParent) ?: return false
-        // A shared scan root alone is not enough correlation; header nodes are excluded separately above.
-        if (scope == scanRoot) return false
+        if (scope == scanRoot && !isOrderCardContainer(scanRoot)) {
+            val acceptParent = getParent(acceptNode)
+            if (acceptParent != null && acceptParent != scanRoot) {
+                val acceptGrandParent = getParent(acceptParent)
+                if (acceptGrandParent == null || acceptGrandParent == scanRoot) {
+                    if (!isDescendantOf(candidate, acceptParent, getParent)) {
+                        return false
+                    }
+                } else if (!isDescendantOf(candidate, acceptGrandParent, getParent)) {
+                    return false
+                }
+            } else {
+                return false
+            }
+        }
         val acceptDistance = ancestorDistance(acceptNode, scope, getParent) ?: return false
         // Accessibility wrappers can be deeper than the old fare-scope heuristic; stay within the existing
         // bounded order-ancestor limit, then let currency evidence and Accept-relative distance rank fares.
         return acceptDistance <= ProductShellAccessibilityService.MAX_ORDER_ANCESTOR_DEPTH
+    }
+
+    private fun isOrderCardContainer(node: AccessibilityNodeInfo): Boolean {
+        val suffix = OfferSignalResolver.resourceSuffix(node.viewIdResourceName) ?: return false
+        return suffix in setOf("ride_offer", "order_container", "offer_container", "ride_offer_container", "cv_estimated_fare_distance_ride_offer")
     }
 
     private fun ancestorDistance(
@@ -227,7 +248,7 @@ internal object JeenyPriceCandidateResolver {
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
     ): Boolean {
         if (TaxiTestIdentity.packageName(node.packageName?.toString()) != ProductShellAccessibilityService.JEENY_PACKAGE ||
-            !node.isVisibleToUser || !node.isEnabled ||
+            !node.isVisibleToUser ||
             ProductShellAccessibilityService.isInsideJeenyHeaderScope(node, getParent)
         ) return false
         val bounds = Rect()

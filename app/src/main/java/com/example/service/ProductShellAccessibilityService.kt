@@ -1858,7 +1858,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     private fun isUsableJeenyNode(node: AccessibilityNodeInfo): Boolean {
-        return TaxiTestIdentity.packageName(node.packageName?.toString()) == JEENY_PACKAGE && node.isEnabled && node.isVisibleToUser
+        return TaxiTestIdentity.packageName(node.packageName?.toString()) == JEENY_PACKAGE && node.isVisibleToUser
     }
 
     private fun buildSettingsSnapshot(): SettingsSnapshot {
@@ -3380,14 +3380,31 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
+        private val WALLET_TERMS_REGEX = Regex(
+            "\\b(?:wallet|balance|credit)\\b|الرصيد|المحفظة|رصيد(?:ك)?|حساب(?:ك)?",
+            RegexOption.IGNORE_CASE
+        )
+
+        internal fun isJeenyWalletOrBalanceText(raw: String?): Boolean {
+            if (raw.isNullOrBlank()) return false
+            return WALLET_TERMS_REGEX.containsMatchIn(raw)
+        }
+
         internal fun isInsideJeenyHeaderScope(
             node: AccessibilityNodeInfo,
             getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
         ): Boolean {
+            val text = node.text?.toString()
+            val desc = node.contentDescription?.toString()
+            if (isJeenyWalletOrBalanceText(text) || isJeenyWalletOrBalanceText(desc)) {
+                return true
+            }
+
             var current: AccessibilityNodeInfo? = node
             var depth = 0
             while (current != null && depth <= MAX_ORDER_ANCESTOR_DEPTH) {
-                if (OfferSignalResolver.resourceSuffix(current.viewIdResourceName) == "cl_header_bar_view_compose") {
+                val suffix = OfferSignalResolver.resourceSuffix(current.viewIdResourceName)
+                if (suffix == "cl_header_bar_view_compose" || suffix == "header_bar" || suffix == "wallet_container") {
                     return true
                 }
                 current = getParent(current)
