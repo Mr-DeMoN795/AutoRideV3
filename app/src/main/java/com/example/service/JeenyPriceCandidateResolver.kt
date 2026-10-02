@@ -24,14 +24,103 @@ internal object JeenyPriceCandidateResolver {
         val distance: Int
     )
 
-    private val fareKeywordRegex = Regex(
-        "(?:estimated\\s+fare|fare|price|السعر|الأجرة|الاجرة)",
-        RegexOption.IGNORE_CASE
-    )
     private val splitMeasurementUnitRegex = Regex(
         "^(?:km|kilometer|kilometre|min|mins|minute|minutes|كم|كيلومتر|دقيقة|دقائق)$",
         RegexOption.IGNORE_CASE
     )
+    private val currencySearchLabels = listOf("JOD", "JD", "د.أ", "د.ا", "دينار", "دينار أردني")
+    private val currencyTokenRegex = Regex("\\b(?:JOD|JD)\\b|د\\.أ|د\\.ا|دينار(?:\\s+أردني)?", RegexOption.IGNORE_CASE)
+
+    fun resolveNearestToAccept(
+        scanRoot: AccessibilityNodeInfo,
+        approvedNodes: List<AccessibilityNodeInfo>,
+        acceptNode: AccessibilityNodeInfo,
+        etaNode: AccessibilityNodeInfo,
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        findByText: (AccessibilityNodeInfo, String) -> List<AccessibilityNodeInfo> = { root, label ->
+            try {
+                root.findAccessibilityNodeInfosByText(label)?.toList().orEmpty()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    ): JeenyPriceResult? {
+        val acceptBounds = Rect()
+        acceptNode.getBoundsInScreen(acceptBounds)
+        if (acceptBounds.isEmpty) return null
+
+        val currencyNodes = linkedSetOf<AccessibilityNodeInfo>()
+        for (label in currencySearchLabels) {
+            currencyNodes += findByText(scanRoot, label)
+        }
+        // Robolectric and some providers omit text-search results; approved nodes are still the bounded
+        // set collected by the existing scan and provide a safe fallback candidate pool.
+        currencyNodes += approvedNodes.filter { node ->
+            rawValues(node).any { raw ->
+                OfferSignalResolver.isCurrencyLabel(raw) || isCurrencyBackedFare(raw)
+            }
+        }
+
+        val fragments = collectFragments(approvedNodes, getParent)
+        var best: JeenyPriceResult? = null
+        var bestDistance = Long.MAX_VALUE
+
+        for (currencyNode in currencyNodes) {
+            if (!isApprovedCandidateNode(currencyNode, getParent)) continue
+            val currencyValues = rawValues(currencyNode)
+            for (raw in currencyValues) {
+                if (!isCurrencyBackedFare(raw)) continue
+                val amount = parse(raw) ?: continue
+                if (!sharesOfferScope(currencyNode, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = false)) continue
+                val distance = screenDistanceFromAccept(currencyNode, acceptBounds) ?: continue
+                if (distance < bestDistance) {
+                    bestDistance = distance
+                    best = JeenyPriceResult(amount, currencyNode, PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE)
+                }
+            }
+
+            if (currencyValues.none { OfferSignalResolver.isCurrencyLabel(it) }) continue
+            for (amountFragment in fragments) {
+                if (!isStandaloneAmount(amountFragment.text) || amountFragment.node == currencyNode) continue
+                val currencyGroup = smallSharedGroup(currencyNode, amountFragment.node, scanRoot, getParent) ?: continue
+                val currency = currencyValues.firstOrNull { OfferSignalResolver.isCurrencyLabel(it) } ?: continue
+                if (hasNearbySplitMeasurementUnit(
+                        amount = amountFragment,
+                        fragments = fragments,
+                        scanRoot = scanRoot,
+                        getParent = getParent,
+                        maximumDistance = currencyGroup.distance
+                    )
+                ) continue
+                val reconstructed = "$currency ${amountFragment.text}"
+                if (!OfferSignalResolver.isCurrencyBackedAmount(reconstructed)) continue
+                val amount = parse(reconstructed) ?: continue
+                if (!isApprovedCandidateNode(amountFragment.node, getParent) ||
+                    !sharesOfferScope(amountFragment.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = false)
+                ) continue
+                val distance = screenDistanceFromAccept(amountFragment.node, acceptBounds) ?: continue
+                if (distance < bestDistance) {
+                    bestDistance = distance
+                    best = JeenyPriceResult(amount, amountFragment.node, PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE)
+                }
+            }
+        }
+        return best
+    }
+
+    private fun rawValues(node: AccessibilityNodeInfo): List<String> =
+        listOfNotNull(node.text?.toString(), node.contentDescription?.toString()).filter { it.isNotBlank() }
+
+    private fun isCurrencyBackedFare(raw: String): Boolean =
+        OfferSignalResolver.isCurrencyBackedAmount(raw) ||
+            (ProductShellAccessibilityService.isJeenyPriceLabel(raw) && currencyTokenRegex.containsMatchIn(raw))
+
+    private fun screenDistanceFromAccept(node: AccessibilityNodeInfo, acceptBounds: Rect): Long? {
+        val priceBounds = Rect()
+        node.getBoundsInScreen(priceBounds)
+        if (priceBounds.isEmpty || priceBounds.width() <= 0 || priceBounds.height() <= 0) return null
+        return kotlin.math.abs(acceptBounds.top.toLong() - priceBounds.bottom.toLong())
+    }
 
     fun resolve(
         scanRoot: AccessibilityNodeInfo,
@@ -39,81 +128,13 @@ internal object JeenyPriceCandidateResolver {
         acceptNode: AccessibilityNodeInfo,
         etaNode: AccessibilityNodeInfo,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
-    ): JeenyPriceResult? {
-        val fragments = collectFragments(approvedNodes, getParent)
-
-        // Level 1: an exact fare resource is authoritative even when its value is a naked amount.
-        for (node in approvedNodes) {
-            if (!isApprovedCandidateNode(node, getParent) || !isExactFareId(node.viewIdResourceName)) continue
-            parseNode(node)?.let { amount ->
-                if (sharesOfferScope(node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = true)) {
-                    return JeenyPriceResult(amount, node, PriceSourceDiagnostic.EXACT_FARE_ID)
-                }
-            }
-        }
-
-        // Level 2: currency/fare evidence inside the known fare-distance area is strongly scoped.
-        for (fragment in fragments) {
-            if (!isInsideKnownFareArea(fragment.node, getParent)) continue
-            if (isCurrencyBackedAmount(fragment.text) || hasFareKeyword(fragment.text)) {
-                parse(fragment.text)?.let { amount ->
-                    if (sharesOfferScope(fragment.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = true)) {
-                        return JeenyPriceResult(amount, fragment.node, PriceSourceDiagnostic.FARE_CONTAINER)
-                    }
-                }
-            }
-        }
-        findSplitCandidate(
-            fragments = fragments.filter { isInsideKnownFareArea(it.node, getParent) },
-            acceptNode = acceptNode,
-            etaNode = etaNode,
-            scanRoot = scanRoot,
-            getParent = getParent,
-            source = PriceSourceDiagnostic.FARE_CONTAINER,
-            allowBroadRoot = true
-        )?.let { return it }
-
-        // Level 3A: complete currency + amount on one node, correlated to the same offer card.
-        for (fragment in fragments) {
-            if (!isCurrencyBackedAmount(fragment.text)) continue
-            parse(fragment.text)?.let { amount ->
-                if (sharesOfferScope(fragment.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = false)) {
-                    return JeenyPriceResult(amount, fragment.node, PriceSourceDiagnostic.FRAGMENT_SAME_NODE)
-                }
-            }
-        }
-
-        // Level 3B: a nearby currency fragment and naked amount under one small structural group.
-        findSplitCandidate(
-            fragments = fragments,
-            acceptNode = acceptNode,
-            etaNode = etaNode,
-            scanRoot = scanRoot,
-            getParent = getParent,
-            source = PriceSourceDiagnostic.FRAGMENT_SIBLING,
-            allowBroadRoot = false
-        )?.let { return it }
-
-        // Level 3C: explicit fare semantics may carry or locally label a naked amount.
-        for (fragment in fragments) {
-            if (!hasFareKeyword(fragment.text)) continue
-            parse(fragment.text)?.let { amount ->
-                if (sharesOfferScope(fragment.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = false)) {
-                    return JeenyPriceResult(amount, fragment.node, PriceSourceDiagnostic.FARE_KEYWORD)
-                }
-            }
-            val nearbyAmount = fragments.firstOrNull { candidate ->
-                isStandaloneAmount(candidate.text) &&
-                    smallSharedGroup(fragment.node, candidate.node, scanRoot, getParent) != null
-            } ?: continue
-            parse(nearbyAmount.text)?.let { amount ->
-                if (sharesOfferScope(nearbyAmount.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot = false)) {
-                    return JeenyPriceResult(amount, nearbyAmount.node, PriceSourceDiagnostic.FARE_KEYWORD)
-                }
-            }
-        }
-        return null
-    }
+    ): JeenyPriceResult? = resolveNearestToAccept(
+        scanRoot = scanRoot,
+        approvedNodes = approvedNodes,
+        acceptNode = acceptNode,
+        etaNode = etaNode,
+        getParent = getParent
+    )
 
     internal fun collectFragments(
         approvedNodes: List<AccessibilityNodeInfo>,
@@ -134,44 +155,6 @@ internal object JeenyPriceCandidateResolver {
         return fragments
     }
 
-    private fun findSplitCandidate(
-        fragments: List<JeenyPriceFragment>,
-        acceptNode: AccessibilityNodeInfo,
-        etaNode: AccessibilityNodeInfo,
-        scanRoot: AccessibilityNodeInfo,
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?,
-        source: PriceSourceDiagnostic,
-        allowBroadRoot: Boolean
-    ): JeenyPriceResult? {
-        val currencies = fragments.filter { OfferSignalResolver.isCurrencyLabel(it.text) }
-        val amounts = fragments.filter { isStandaloneAmount(it.text) }
-        for (amount in amounts) {
-            val currencyMatch = currencies.asSequence()
-                .filter { it.node != amount.node }
-                .mapNotNull { currency ->
-                    smallSharedGroup(currency.node, amount.node, scanRoot, getParent)
-                        ?.let { group -> currency to group }
-                }
-                .minByOrNull { (_, group) -> group.distance }
-                ?: continue
-            val (closeCurrency, currencyGroup) = currencyMatch
-            if (hasNearbySplitMeasurementUnit(
-                    amount = amount,
-                    fragments = fragments,
-                    scanRoot = scanRoot,
-                    getParent = getParent,
-                    maximumDistance = currencyGroup.distance
-                )
-            ) continue
-            val reconstructed = "${closeCurrency.text} ${amount.text}"
-            val minorUnits = parse(reconstructed) ?: continue
-            if (sharesOfferScope(amount.node, acceptNode, etaNode, scanRoot, getParent, allowBroadRoot)) {
-                return JeenyPriceResult(minorUnits, amount.node, source)
-            }
-        }
-        return null
-    }
-
     private fun hasNearbySplitMeasurementUnit(
         amount: JeenyPriceFragment,
         fragments: List<JeenyPriceFragment>,
@@ -184,22 +167,6 @@ internal object JeenyPriceCandidateResolver {
             smallSharedGroup(amount.node, fragment.node, scanRoot, getParent)
                 ?.let { it.distance <= maximumDistance } == true
     }
-
-    internal fun isSafelyCorrelated(
-        candidate: AccessibilityNodeInfo,
-        acceptNode: AccessibilityNodeInfo,
-        etaNode: AccessibilityNodeInfo,
-        scanRoot: AccessibilityNodeInfo,
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?,
-        allowBroadRoot: Boolean = false
-    ): Boolean = sharesOfferScope(
-        candidate = candidate,
-        acceptNode = acceptNode,
-        etaNode = etaNode,
-        scanRoot = scanRoot,
-        getParent = getParent,
-        allowBroadRoot = allowBroadRoot
-    )
 
     private fun sharesOfferScope(
         candidate: AccessibilityNodeInfo,
@@ -261,22 +228,6 @@ internal object JeenyPriceCandidateResolver {
         return null
     }
 
-    private fun isInsideKnownFareArea(
-        node: AccessibilityNodeInfo,
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
-    ): Boolean {
-        var current: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (current != null && depth <= ProductShellAccessibilityService.MAX_ORDER_ANCESTOR_DEPTH) {
-            if (OfferSignalResolver.resourceSuffix(current.viewIdResourceName) == "cv_estimated_fare_distance_ride_offer") {
-                return true
-            }
-            current = getParent(current)
-            depth++
-        }
-        return false
-    }
-
     private fun isApprovedCandidateNode(
         node: AccessibilityNodeInfo,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
@@ -290,19 +241,8 @@ internal object JeenyPriceCandidateResolver {
         return !bounds.isEmpty
     }
 
-    private fun isExactFareId(resourceId: String?): Boolean {
-        return OfferSignalResolver.resourceSuffix(resourceId) in setOf("tv_estimated_fare", "estimated_fare")
-    }
-
-    private fun parseNode(node: AccessibilityNodeInfo): Int? {
-        parse(node.text?.toString())?.let { return it }
-        return parse(node.contentDescription?.toString())
-    }
-
     private fun parse(raw: String?): Int? = ProductShellAccessibilityService.parsePriceMinorUnits(raw)
-    private fun isCurrencyBackedAmount(raw: String): Boolean = OfferSignalResolver.isCurrencyBackedAmount(raw)
     private fun isStandaloneAmount(raw: String): Boolean = OfferSignalResolver.isStandaloneAmount(raw)
-    private fun hasFareKeyword(raw: String): Boolean = fareKeywordRegex.containsMatchIn(raw)
 
     private fun isDescendantOf(
         node: AccessibilityNodeInfo,

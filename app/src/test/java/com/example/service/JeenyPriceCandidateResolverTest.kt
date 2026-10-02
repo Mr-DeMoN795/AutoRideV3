@@ -97,6 +97,20 @@ class JeenyPriceCandidateResolverTest {
         getParent = { tree.parents[it] }
     )
 
+    private fun resolveSpatially(tree: ResolverTree) = JeenyPriceCandidateResolver.resolveNearestToAccept(
+        scanRoot = tree.root,
+        approvedNodes = tree.nodes,
+        acceptNode = tree.accept,
+        etaNode = tree.eta,
+        getParent = { tree.parents[it] },
+        findByText = { _, query ->
+            tree.nodes.filter { candidate ->
+                listOfNotNull(candidate.text?.toString(), candidate.contentDescription?.toString())
+                    .any { it.contains(query, ignoreCase = true) }
+            }
+        }
+    )
+
     private fun splitMeasurementTree(
         measurementAmount: String,
         measurementUnit: String,
@@ -128,25 +142,26 @@ class JeenyPriceCandidateResolverTest {
         for (raw in listOf("JOD 2.02", "2.02 JOD", "JD 2.02", "J.O.D 2.02", "د.أ ٢٫٠٢", "٢٫٠٢ د.أ", "د.ا ٢٫٠٢", "٢٫٠٢ د.ا")) {
             val result = resolve(cardTree(listOf(node(text = raw))))!!
             assertEquals(raw, 202, result.minorUnits)
-            assertEquals(PriceSourceDiagnostic.FRAGMENT_SAME_NODE, result.source)
+            assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.source)
         }
     }
 
-    @Test fun `exact fare IDs accept naked text and content description`() {
+    @Test fun `exact fare IDs still require recognized currency evidence`() {
         for (fare in listOf(
-            node(text = "2.02", id = "me.com.easytaxista:id/tv_estimated_fare"),
-            node(desc = "2.02", id = "me.com.easytaxista:id/estimated_fare")
+            node(text = "JOD 2.02", id = "me.com.easytaxista:id/tv_estimated_fare"),
+            node(desc = "JOD 2.02", id = "me.com.easytaxista:id/estimated_fare")
         )) {
             val result = resolve(cardTree(listOf(fare)))!!
             assertEquals(202, result.minorUnits)
-            assertEquals(PriceSourceDiagnostic.EXACT_FARE_ID, result.source)
+            assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.source)
         }
+        assertNull(resolve(cardTree(listOf(node(text = "2.02", id = "me.com.easytaxista:id/tv_estimated_fare")))))
     }
 
     @Test fun `known fare area accepts currency evidence but rejects distance`() {
         val result = resolve(cardTree(listOf(node(text = "2.1 km"), node(text = "JOD 2.02")), fareArea = true))!!
         assertEquals(202, result.minorUnits)
-        assertEquals(PriceSourceDiagnostic.FARE_CONTAINER, result.source)
+        assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.source)
         assertNull(resolve(cardTree(listOf(node(text = "2.1 km"), node(text = "1.8 كم")), fareArea = true)))
     }
 
@@ -154,7 +169,7 @@ class JeenyPriceCandidateResolverTest {
         for (values in listOf(listOf("JOD", "2.02"), listOf("2.02", "JOD"))) {
             val result = resolve(cardTree(values.map { node(text = it) }))!!
             assertEquals(202, result.minorUnits)
-            assertEquals(PriceSourceDiagnostic.FRAGMENT_SIBLING, result.source)
+            assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.source)
         }
     }
 
@@ -182,6 +197,91 @@ class JeenyPriceCandidateResolverTest {
         assertEquals(195, resolve(cardTree(listOf(node(text = "1.95"), node(text = "JOD"))))!!.minorUnits)
     }
 
+    @Test fun `spatial price selection prefers order fare near Accept over header wallet`() {
+        val wallet = node(text = "JOD 2.30").apply { setBoundsInScreen(Rect(10, 20, 300, 60)) }
+        val orderFare = node(text = "JOD 1.95").apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+        val tree = cardTree(listOf(orderFare), wallet = wallet)
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+
+        val result = resolveSpatially(tree)!!
+        assertEquals(195, result.minorUnits)
+        assertEquals(orderFare, result.node)
+        assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.source)
+    }
+
+    @Test fun `two JOD prices select the one geographically closest to Accept`() {
+        val nearby = node(text = "JOD 1.95").apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+        val distant = node(text = "JOD 2.30").apply { setBoundsInScreen(Rect(10, 200, 300, 250)) }
+        val tree = cardTree(listOf(distant, nearby))
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+
+        val result = resolveSpatially(tree)!!
+        assertEquals(195, result.minorUnits)
+        assertEquals(nearby, result.node)
+    }
+
+    @Test fun `wallet JOD 2 point 30 and order JOD 1 point 95 selects order fare`() {
+        val wallet = node(text = "JOD 2.30").apply { setBoundsInScreen(Rect(10, 10, 300, 50)) }
+        val order = node(text = "JOD 1.95").apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+        val tree = cardTree(listOf(order), wallet = wallet)
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+        assertEquals(195, resolveSpatially(tree)!!.minorUnits)
+    }
+
+    @Test fun `distance fragment near Accept is not selected as currency backed fare`() {
+        val distanceAmount = node(text = "2.1").apply { setBoundsInScreen(Rect(10, 740, 100, 780)) }
+        val distanceUnit = node(text = "km").apply { setBoundsInScreen(Rect(110, 740, 180, 780)) }
+        val tree = cardTree(listOf(distanceAmount, distanceUnit))
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+        assertNull(resolveSpatially(tree))
+    }
+
+    @Test fun `time fragment near Accept is not selected as currency backed fare`() {
+        val timeAmount = node(text = "5").apply { setBoundsInScreen(Rect(10, 740, 100, 780)) }
+        val timeUnit = node(text = "min").apply { setBoundsInScreen(Rect(110, 740, 180, 780)) }
+        val tree = cardTree(listOf(timeAmount, timeUnit))
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+        assertNull(resolveSpatially(tree))
+    }
+
+    @Test fun `Arabic currency remains eligible for spatial price selection`() {
+        val fare = node(text = "د.أ 1.95").apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+        val tree = cardTree(listOf(fare))
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+        assertEquals(195, resolveSpatially(tree)!!.minorUnits)
+    }
+
+    @Test fun `JD and JOD variants remain eligible for spatial price selection`() {
+        for (raw in listOf("JD 1.95", "JOD 2.02")) {
+            val fare = node(text = raw).apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+            val tree = cardTree(listOf(fare))
+            tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+            assertEquals(raw, if (raw.contains("1.95")) 195 else 202, resolveSpatially(tree)!!.minorUnits)
+        }
+    }
+
+    @Test fun `nearest among multiple valid fares wins regardless of lookup order`() {
+        val near = node(text = "JOD 2.02").apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+        val far = node(text = "JOD 5.25").apply { setBoundsInScreen(Rect(10, 200, 300, 250)) }
+        val tree = cardTree(listOf(far, near))
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+        assertEquals(202, resolveSpatially(tree)!!.minorUnits)
+    }
+
+    @Test fun `spatial selection rejects screens without currency backed price`() {
+        val amount = node(text = "1.95").apply { setBoundsInScreen(Rect(10, 700, 300, 750)) }
+        val tree = cardTree(listOf(amount))
+        tree.accept.setBoundsInScreen(Rect(10, 800, 300, 860))
+        assertNull(resolveSpatially(tree))
+    }
+
+    @Test fun `earlier V3 ETA Accept Arabic Accept and Reject signal behavior remains intact`() {
+        assertTrue(ProductShellAccessibilityService.isJeenyEtaLabel("٦ دقائق"))
+        assertEquals(6, ProductShellAccessibilityService.parseEtaMinutes("يبعد ٦ دقائق"))
+        assertTrue(ProductShellAccessibilityService.isJeenyAcceptLabel("قبول العرض"))
+        assertTrue(ProductShellAccessibilityService.isJeenyRejectLabel("رفض"))
+    }
+
     @Test fun `split fragments allow one small nested wrapper`() {
         val currency = node(text = "JOD")
         val amount = node(text = "2.02")
@@ -195,7 +295,7 @@ class JeenyPriceCandidateResolverTest {
         val nested = tree.copy(parents = parents)
         val result = resolve(nested)!!
         assertEquals(202, result.minorUnits)
-        assertEquals(PriceSourceDiagnostic.FRAGMENT_SIBLING, result.source)
+        assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.source)
     }
 
     @Test fun `unrelated currency and amount branches never combine`() {
@@ -213,13 +313,9 @@ class JeenyPriceCandidateResolverTest {
         assertNull(resolve(tree.copy(nodes = tree.nodes + listOf(currencyBranch, amountBranch, currency, amount), parents = parents)))
     }
 
-    @Test fun `fare keyword supports same-node and nearby naked amount`() {
-        val same = resolve(cardTree(listOf(node(text = "Estimated Fare 2.02"))))!!
-        assertEquals(202, same.minorUnits)
-        assertEquals(PriceSourceDiagnostic.FARE_KEYWORD, same.source)
-        val nearby = resolve(cardTree(listOf(node(text = "Fare"), node(text = "2.02"))))!!
-        assertEquals(202, nearby.minorUnits)
-        assertEquals(PriceSourceDiagnostic.FARE_KEYWORD, nearby.source)
+    @Test fun `fare labels do not authorize amounts without currency evidence`() {
+        assertNull(resolve(cardTree(listOf(node(text = "Estimated Fare 2.02")))))
+        assertNull(resolve(cardTree(listOf(node(text = "Fare"), node(text = "2.02")))))
     }
 
     @Test fun `wallet is hard excluded and wallet-only screen has no fare`() {
@@ -238,7 +334,7 @@ class JeenyPriceCandidateResolverTest {
     @Test fun `fare in sibling branch of action section shares the order card`() {
         val result = resolve(cardTree(listOf(node(text = "JOD 1.95"))))!!
         assertEquals(195, result.minorUnits)
-        assertEquals(PriceSourceDiagnostic.FRAGMENT_SAME_NODE, result.source)
+        assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.source)
     }
 
     @Test fun `generic evidence meeting actions only at app root is rejected`() {
@@ -247,13 +343,11 @@ class JeenyPriceCandidateResolverTest {
         val accept = node(text = "Accept offer")
         val eta = node(text = "5 minutes")
         val genericFare = node(text = "JOD 2.02")
-        val exactFare = node(text = "2.02", id = "me.com.easytaxista:id/tv_estimated_fare")
+        val exactFare = node(text = "JOD 2.02", id = "me.com.easytaxista:id/tv_estimated_fare")
         val baseParents = mapOf(action to root, accept to action, eta to action, genericFare to root)
         assertNull(JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, genericFare), accept, eta, { baseParents[it] }))
         val exactParents = baseParents + (exactFare to root)
-        val exact = JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, exactFare), accept, eta, { exactParents[it] })
-        assertEquals(202, exact!!.minorUnits)
-        assertEquals(PriceSourceDiagnostic.EXACT_FARE_ID, exact.source)
+        assertNull(JeenyPriceCandidateResolver.resolve(root, listOf(root, action, accept, eta, exactFare), accept, eta, { exactParents[it] }))
     }
 
     @Test fun `two scope expansions remain allowed and three remain rejected`() {

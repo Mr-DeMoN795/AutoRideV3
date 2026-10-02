@@ -22,6 +22,7 @@ enum class PriceSourceDiagnostic {
     FRAGMENT_SAME_NODE,
     FRAGMENT_SIBLING,
     FARE_KEYWORD,
+    SPATIAL_CURRENCY_DISTANCE,
     SCOPED_FALLBACK,
     NOT_FOUND
 }

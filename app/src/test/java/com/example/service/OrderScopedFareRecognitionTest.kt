@@ -178,7 +178,7 @@ class OrderScopedFareRecognitionTest {
         val result = scan(tree)
         assertNotNull(result)
         assertEquals(202, result!!.order.priceMinorUnits)
-        assertEquals(PriceSourceDiagnostic.FARE_CONTAINER, result.priceSource)
+        assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.priceSource)
         assertEquals(5, result.order.etaMinutes)
         assertTrue(OrderMatcher.matches(result.order, settings))
         val action = service.executeJeenyAction(
@@ -204,10 +204,7 @@ class OrderScopedFareRecognitionTest {
         )
         val result = scan(tree)!!
         assertEquals(202, result.order.priceMinorUnits)
-        assertEquals(PriceSourceDiagnostic.EXACT_FARE_ID, result.priceSource)
-        assertTrue(ProductShellAccessibilityService.isAuthoritativeJeenyPriceEvidence(
-            "me.com.easytaxista:id/tv_estimated_fare", "JOD 2.02"
-        ))
+        assertEquals(PriceSourceDiagnostic.SPATIAL_CURRENCY_DISTANCE, result.priceSource)
     }
 
     @Test fun `scoped content description supplies fare when text is null`() {
