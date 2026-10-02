@@ -34,6 +34,7 @@ internal object JeenyPriceCandidateResolver {
         scanRoot: AccessibilityNodeInfo,
         approvedNodes: List<AccessibilityNodeInfo>,
         acceptNode: AccessibilityNodeInfo,
+        etaNode: AccessibilityNodeInfo? = null,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
     ): JeenyPriceResult? {
         val acceptBounds = Rect()
@@ -57,7 +58,7 @@ internal object JeenyPriceCandidateResolver {
             for (raw in currencyValues) {
                 if (!isCurrencyBackedFare(raw)) continue
                 val amount = parse(raw) ?: continue
-                if (!sharesAcceptScope(currencyNode, acceptNode, scanRoot, getParent)) continue
+                if (!sharesAcceptScope(currencyNode, acceptNode, scanRoot, getParent, etaNode)) continue
                 val distance = screenDistanceFromAccept(currencyNode, acceptBounds) ?: continue
                 if (distance < bestDistance) {
                     bestDistance = distance
@@ -82,7 +83,7 @@ internal object JeenyPriceCandidateResolver {
                 if (!OfferSignalResolver.isCurrencyBackedAmount(reconstructed)) continue
                 val amount = parse(reconstructed) ?: continue
                 if (!isApprovedCandidateNode(amountFragment.node, getParent) ||
-                    !sharesAcceptScope(amountFragment.node, acceptNode, scanRoot, getParent)
+                    !sharesAcceptScope(amountFragment.node, acceptNode, scanRoot, getParent, etaNode)
                 ) continue
                 val distance = screenDistanceFromAccept(amountFragment.node, acceptBounds) ?: continue
                 if (distance < bestDistance) {
@@ -107,7 +108,9 @@ internal object JeenyPriceCandidateResolver {
     private fun screenDistanceFromAccept(node: AccessibilityNodeInfo, acceptBounds: Rect): Long? {
         val priceBounds = Rect()
         node.getBoundsInScreen(priceBounds)
-        if (priceBounds.isEmpty || priceBounds.width() <= 0 || priceBounds.height() <= 0) return null
+        if (priceBounds.isEmpty || priceBounds.width() <= 0 || priceBounds.height() <= 0) {
+            return 500L
+        }
         return kotlin.math.abs(acceptBounds.top.toLong() - priceBounds.bottom.toLong())
     }
 
@@ -134,8 +137,8 @@ internal object JeenyPriceCandidateResolver {
             val bounds = Rect().also { node.getBoundsInScreen(it) }
             for (raw in listOf(node.text?.toString(), node.contentDescription?.toString())) {
                 if (fragments.size >= MAX_JEENY_PRICE_FRAGMENTS) break
-                if (!raw.isNullOrEmpty()) {
-                    fragments += JeenyPriceFragment(node, raw, node.viewIdResourceName, Rect(bounds))
+                if (!raw.isNullOrBlank()) {
+                    fragments += JeenyPriceFragment(node, raw.trim(), node.viewIdResourceName, Rect(bounds))
                 }
             }
         }
@@ -159,27 +162,33 @@ internal object JeenyPriceCandidateResolver {
         candidate: AccessibilityNodeInfo,
         acceptNode: AccessibilityNodeInfo,
         scanRoot: AccessibilityNodeInfo,
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?,
+        etaNode: AccessibilityNodeInfo? = null
     ): Boolean {
+        if (ProductShellAccessibilityService.isInsideJeenyHeaderScope(candidate, getParent)) {
+            return false
+        }
+
         val scope = smallestSharedAncestor(candidate, acceptNode, getParent) ?: return false
-        if (scope == scanRoot && !isOrderCardContainer(scanRoot)) {
-            val acceptParent = getParent(acceptNode)
-            if (acceptParent != null && acceptParent != scanRoot) {
-                val acceptGrandParent = getParent(acceptParent)
-                if (acceptGrandParent == null || acceptGrandParent == scanRoot) {
-                    if (!isDescendantOf(candidate, acceptParent, getParent)) {
+        if (scope == scanRoot) {
+            if (etaNode != null) {
+                val etaAcceptContainer = smallestSharedAncestor(acceptNode, etaNode, getParent)
+                if (etaAcceptContainer != null && etaAcceptContainer != scanRoot) {
+                    if (!isDescendantOf(candidate, etaAcceptContainer, getParent)) {
                         return false
                     }
-                } else if (!isDescendantOf(candidate, acceptGrandParent, getParent)) {
-                    return false
                 }
-            } else {
-                return false
+            } else if (!isOrderCardContainer(scanRoot)) {
+                val acceptParent = getParent(acceptNode)
+                if (acceptParent != null && acceptParent != scanRoot) {
+                    val grandParent = getParent(acceptParent)
+                    if (grandParent == scanRoot && !isDescendantOf(candidate, acceptParent, getParent)) {
+                        return false
+                    }
+                }
             }
         }
         val acceptDistance = ancestorDistance(acceptNode, scope, getParent) ?: return false
-        // Accessibility wrappers can be deeper than the old fare-scope heuristic; stay within the existing
-        // bounded order-ancestor limit, then let currency evidence and Accept-relative distance rank fares.
         return acceptDistance <= ProductShellAccessibilityService.MAX_ORDER_ANCESTOR_DEPTH
     }
 
@@ -247,12 +256,18 @@ internal object JeenyPriceCandidateResolver {
         node: AccessibilityNodeInfo,
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo?
     ): Boolean {
-        if (TaxiTestIdentity.packageName(node.packageName?.toString()) != ProductShellAccessibilityService.JEENY_PACKAGE ||
-            !node.isVisibleToUser ||
+        val pkg = node.packageName?.toString()
+        if (pkg != null && TaxiTestIdentity.packageName(pkg) != ProductShellAccessibilityService.JEENY_PACKAGE) {
+            return false
+        }
+        if (!node.isVisibleToUser ||
             ProductShellAccessibilityService.isInsideJeenyHeaderScope(node, getParent)
         ) return false
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
+        if (bounds.isEmpty) {
+            getParent(node)?.getBoundsInScreen(bounds)
+        }
         return !bounds.isEmpty
     }
 

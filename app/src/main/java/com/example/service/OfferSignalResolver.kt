@@ -26,7 +26,8 @@ internal object OfferSignalResolver {
     )
     private val priceIds = setOf(
         "price", "fare", "estimated_price", "estimated_fare", "trip_price",
-        "order_price", "estimated_trip_price"
+        "order_price", "estimated_trip_price", "tv_fare", "tv_price", "tv_estimated_fare",
+        "ride_fare", "trip_fare", "fare_amount", "trip_cost", "ride_cost"
     )
     private val etaIds = setOf(
         "eta", "estimated_time", "pickup_time", "time_to_pickup",
@@ -46,7 +47,10 @@ internal object OfferSignalResolver {
 
     private val acceptLabels = setOf("accept", "accept offer", "accept ride", "accept order", "قبول", "قبول العرض")
     private val rejectLabels = setOf("reject", "reject offer", "decline", "رفض")
-    private val priceLabels = setOf("estimated fare", "fare", "price", "trip price", "السعر", "الأجرة")
+    private val priceLabels = setOf(
+        "estimated fare", "fare", "price", "trip price", "ride fare", "trip fare", "estimated price", "cost", "trip cost",
+        "السعر", "الأجرة", "أجرة الرحلة", "سعر الرحلة", "الأجرة المقدرة", "السعر المقدر", "المبلغ", "قيمة الرحلة", "التكلفة"
+    )
     private val pickupLabels = setOf(
         "pickup", "pick up", "pickup location", "pick up location", "pickup address",
         "from location", "origin"
@@ -68,15 +72,23 @@ internal object OfferSignalResolver {
         RegexOption.IGNORE_CASE
     )
 
+    fun isPriceResourceId(resourceId: String?): Boolean {
+        val suffix = resourceSuffix(resourceId) ?: return false
+        val clean = suffix.removePrefix("tv_").removePrefix("txt_").removePrefix("text_").removePrefix("item_")
+        if (clean in priceIds || suffix in priceIds) return true
+        return clean.contains("price") || clean.contains("fare") || clean.contains("cost") || clean.contains("amount")
+    }
+
     fun resolve(
         resourceId: String?,
         text: String?,
         contentDescription: String?
     ): OfferSignal {
-        when (resourceSuffix(resourceId)) {
+        val suffix = resourceSuffix(resourceId)
+        if (isPriceResourceId(resourceId)) return OfferSignal.PRICE
+        when (suffix) {
             in acceptIds -> return OfferSignal.ACCEPT
             in rejectIds -> return OfferSignal.REJECT
-            in priceIds -> return OfferSignal.PRICE
             in etaIds -> return OfferSignal.ETA
             in pickupIds -> return OfferSignal.PICKUP
             in destinationIds -> return OfferSignal.DESTINATION
