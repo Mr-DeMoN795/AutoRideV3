@@ -1072,8 +1072,13 @@ class OverlayController(
             floatingDialogView = null
         }
 
-        windowManager.addView(rootLayout, params)
-        floatingDialogView = rootLayout
+        try {
+            windowManager.addView(rootLayout, params)
+            floatingDialogView = rootLayout
+        } catch (e: Exception) {
+            Log.e("OverlayController", "Failed to add floating conditions dialog to window manager", e)
+            floatingDialogView = null
+        }
     }
 
     private var blockedPopupView: View? = null

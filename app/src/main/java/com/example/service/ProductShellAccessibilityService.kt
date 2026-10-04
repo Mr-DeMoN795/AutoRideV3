@@ -24,6 +24,7 @@ import com.example.automation.SettingsSnapshot
 import com.example.automation.TimeCondition
 import com.example.location.BlockedLocationPrefs
 import com.example.overlay.OverlayController
+import com.example.petra.PetraOrderParser
 import com.example.settings.RejectSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.ArrayDeque
@@ -92,13 +93,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
     override fun onCreate() {
         super.onCreate()
         overlayController = OverlayController(this, ::fullStopAutoRide) { attached ->
-            if (attached) {
-                isOverlayActive = true
-            } else if (isOverlayActive) {
-                fullStopAutoRide()
-            } else {
-                isOverlayActive = false
-            }
+            isOverlayActive = attached
         }
         automationPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         currentSettings = buildSettingsSnapshot()
@@ -131,40 +126,42 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val nowMs = SystemClock.elapsedRealtime()
         try {
-            ServiceHealth.recordAccessibilityEvent(nowMs)
-        } catch (_: Throwable) {
-            // Fail-open
-        }
-
-        val rawPackage = event?.packageName?.toString()
-        val provider = TaxiTestIdentity.resolveProvider(rawPackage) ?: return
-
-        try {
-            ServiceHealth.recordRelevantTaxiEvent(nowMs)
-        } catch (_: Throwable) {
-            // Fail-open
-        }
-        if (AllSupportedWaitingController.current.isWaiting) return
-        if (!isOverlayActive) return
-
-        val settings = currentSettings
-
-        when (provider) {
-            TaxiProviderIdentity.JEENY -> {
-                if (settings.providerMode == ProviderMode.PETRA) return
-
-                val nowMs = SystemClock.elapsedRealtime()
-                handleJeenyEventCycle(event, settings, nowMs)
+            val nowMs = SystemClock.elapsedRealtime()
+            try {
+                ServiceHealth.recordAccessibilityEvent(nowMs)
+            } catch (_: Throwable) {
+                // Fail-open
             }
 
-            TaxiProviderIdentity.PETRA -> {
-                if (settings.providerMode == ProviderMode.JEENY) return
+            val rawPackage = event?.packageName?.toString()
+            val provider = TaxiTestIdentity.resolveProvider(rawPackage) ?: return
 
-                val nowMs = SystemClock.elapsedRealtime()
-                handlePetraEventCycle(event, settings, nowMs)
+            try {
+                ServiceHealth.recordRelevantTaxiEvent(nowMs)
+            } catch (_: Throwable) {
+                // Fail-open
             }
+            if (AllSupportedWaitingController.current.isWaiting) return
+            if (!isOverlayActive) return
+
+            val settings = currentSettings
+
+            when (provider) {
+                TaxiProviderIdentity.JEENY -> {
+                    if (settings.providerMode == ProviderMode.PETRA) return
+
+                    handleJeenyEventCycle(event, settings, nowMs)
+                }
+
+                TaxiProviderIdentity.PETRA -> {
+                    if (settings.providerMode == ProviderMode.JEENY) return
+
+                    handlePetraEventCycle(event, settings, nowMs)
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e("AutoRideService", "Unhandled exception in onAccessibilityEvent caught to prevent service unbind/crash", t)
         }
     }
 
@@ -359,6 +356,21 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         if (performNodeClick(target)) {
+            if (!target.isClickable) {
+                findClickablePetraAncestor(target, container, getParent)?.let { clickableAncestor ->
+                    performNodeClick(clickableAncestor)
+                }
+            }
+            if (initialBounds.width() > 0 && initialBounds.height() > 0) {
+                try {
+                    val gesture = createTapGesture(
+                        initialBounds.centerX().toFloat(),
+                        initialBounds.centerY().toFloat(),
+                        50L
+                    )
+                    dispatchGestureAction(gesture)
+                } catch (_: Exception) {}
+            }
             lastPetraActionKey = actionKey
             lastPetraActionAtMs = nowMs
             pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(result.order), nowMs)
@@ -394,6 +406,18 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
 
             if (performNodeClick(parent)) {
+                val parentBounds = Rect().also { parent.getBoundsInScreen(it) }
+                val tapBounds = if (parentBounds.width() > 0 && parentBounds.height() > 0) parentBounds else initialBounds
+                if (tapBounds.width() > 0 && tapBounds.height() > 0) {
+                    try {
+                        val gesture = createTapGesture(
+                            tapBounds.centerX().toFloat(),
+                            tapBounds.centerY().toFloat(),
+                            50L
+                        )
+                        dispatchGestureAction(gesture)
+                    } catch (_: Exception) {}
+                }
                 lastPetraActionKey = actionKey
                 lastPetraActionAtMs = nowMs
                 pendingPetraAccept = PendingPetraAccept(buildPetraOrderFingerprint(result.order), nowMs)
@@ -714,10 +738,18 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal fun isPetraActiveTripAnchor(node: AccessibilityNodeInfo): Boolean {
         if (TaxiTestIdentity.packageName(node.packageName?.toString()) != PETRA_PACKAGE) return false
         if (!node.isVisibleToUser || !node.isEnabled) return false
-        val id = TaxiTestIdentity.resourceId(node.viewIdResourceName) ?: return false
-        return id == ID_PETRA_CANCEL_TRIP_CARD ||
-               id == ID_PETRA_TRIP_HELP_LAYOUT ||
-               id == ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON
+        val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
+        if (id == ID_PETRA_CANCEL_TRIP_CARD ||
+            id == ID_PETRA_TRIP_HELP_LAYOUT ||
+            id == ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON) {
+            return true
+        }
+        val text = node.text?.toString()?.trim()
+        val desc = node.contentDescription?.toString()?.trim()
+        if (isPetraNavigationLabel(text) || isPetraNavigationLabel(desc)) return true
+        if (text?.contains("الوصول") == true || desc?.contains("الوصول") == true) return true
+        if (text?.contains("طلب الموقع المباشر") == true || desc?.contains("طلب الموقع المباشر") == true) return true
+        return false
     }
 
     internal fun isPetraIncomingOfferIndicator(node: AccessibilityNodeInfo): Boolean {
@@ -726,6 +758,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val id = TaxiTestIdentity.resourceId(node.viewIdResourceName)
         if (id == ID_PETRA_ACCEPT_REJECT_LAYOUT) return true
         if (isPetraAcceptNode(node)) return true
+        val text = node.text?.toString()?.trim()
+        val desc = node.contentDescription?.toString()?.trim()
+        if (text == "قبول" || desc == "قبول") return true
         return false
     }
 
@@ -885,7 +920,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 return PetraPendingAcceptOutcome.SAME_OFFER_RETAINED
             }
         } else {
-            if (confirmScan.anchorPresent && confirmScan.allScansComplete) {
+            if (confirmScan.allScansComplete && confirmScan.anchorPresent) {
                 confirmPetraAccept(pending, nowMs)
                 return PetraPendingAcceptOutcome.CONFIRMED
             } else {
@@ -1337,6 +1372,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         if (orderContainer == null) {
             val semanticAccept = approvedNodes.firstOrNull { isPetraAcceptNode(it) }
+                ?: approvedNodes.firstOrNull { it.text?.toString()?.trim() == "قبول" || it.contentDescription?.toString()?.trim() == "قبول" }
             val semanticEvidence = approvedNodes.firstOrNull {
                 val signal = OfferSignalResolver.resolve(
                     it.viewIdResourceName,
@@ -1348,19 +1384,22 @@ class ProductShellAccessibilityService : AccessibilityService() {
             if (semanticAccept != null && semanticEvidence != null) {
                 orderContainer = findSharedPetraOrderContainer(semanticAccept, semanticEvidence, getParent)
                 semanticContainerEvidence = orderContainer != null
+            } else if (semanticAccept != null) {
+                orderContainer = getParent(semanticAccept) ?: root
+                semanticContainerEvidence = true
             }
 
             val inferredContainer = orderContainer
             if (inferredContainer != null) {
                 for (node in approvedNodes) {
-                    if (!isDescendantOf(node, inferredContainer, getParent)) continue
+                    if (inferredContainer != root && !isDescendantOf(node, inferredContainer, getParent)) continue
                     val signal = OfferSignalResolver.resolve(
                         node.viewIdResourceName,
                         node.text?.toString(),
                         node.contentDescription?.toString()
                     )
-                    if (acceptCandidate == null && isPetraAcceptNode(node)) acceptCandidate = node
-                    if (rejectCandidate == null && isPetraRejectNode(node)) rejectCandidate = node
+                    if (acceptCandidate == null && (isPetraAcceptNode(node) || node.text?.toString()?.trim() == "قبول")) acceptCandidate = node
+                    if (rejectCandidate == null && (isPetraRejectNode(node) || node.text?.toString()?.trim() == "رفض")) rejectCandidate = node
                     val raw = node.text?.toString() ?: node.contentDescription?.toString()
                     if (priceMinorUnits == null && signal == OfferSignal.PRICE) {
                         priceMinorUnits = parsePriceMinorUnits(raw)
@@ -1372,6 +1411,42 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     if (destinationText == null && signal == OfferSignal.DESTINATION) destinationText = raw?.trim()
                 }
             }
+        }
+
+        // Pure text parser fallback for real Petra builds (where view IDs may be absent)
+        if (acceptCandidate == null) {
+            acceptCandidate = approvedNodes.firstOrNull {
+                it.text?.toString()?.trim() == "قبول" || it.contentDescription?.toString()?.trim() == "قبول" || isPetraAcceptNode(it)
+            }
+        }
+        if (rejectCandidate == null) {
+            rejectCandidate = approvedNodes.firstOrNull {
+                it.text?.toString()?.trim() == "رفض" || it.contentDescription?.toString()?.trim() == "رفض" || isPetraRejectNode(it)
+            }
+        }
+        if (priceMinorUnits == null) {
+            for (node in approvedNodes) {
+                val raw = node.text?.toString() ?: node.contentDescription?.toString() ?: continue
+                val parsed = PetraOrderParser.parsePrice(raw)
+                if (parsed != null) {
+                    priceMinorUnits = (Math.round(parsed * 100.0)).toInt()
+                    break
+                }
+            }
+        }
+        if (etaMinutes == null) {
+            for (node in approvedNodes) {
+                val raw = node.text?.toString() ?: node.contentDescription?.toString() ?: continue
+                val parsed = PetraOrderParser.parseTimeDistance(raw)
+                if (parsed != null) {
+                    etaMinutes = Math.round(parsed.time).toInt()
+                    break
+                }
+            }
+        }
+        if (orderContainer == null && acceptCandidate != null) {
+            orderContainer = getParent(acceptCandidate) ?: root
+            semanticContainerEvidence = true
         }
 
         fun recordFailedScan(containerFound: Boolean) {
@@ -1706,10 +1781,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
             )
 
             var rejectValid = false
-            if (coreReady && rejectCandidate != null) {
+            if (coreReady && rejectCandidate != null && acceptCandidate != null && etaCandidate != null) {
                 val container = findOrderContainer(
-                    acceptNode = acceptCandidate!!,
-                    etaNode = etaCandidate!!,
+                    acceptNode = acceptCandidate,
+                    etaNode = etaCandidate,
                     priceNode = if (priceRequired) priceCandidate else null,
                     priceRequired = priceRequired,
                     pickupAnchor = pickupAnchorCandidate,
@@ -1764,7 +1839,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val resolvedPrice = JeenyPriceCandidateResolver.resolveNearestToAccept(
                 scanRoot = root,
                 approvedNodes = approvedNodes,
-                acceptNode = acceptCandidate!!,
+                acceptNode = acceptCandidate,
                 etaNode = etaCandidate,
                 getParent = getParent,
             )
@@ -1776,10 +1851,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 priceMinorUnits = directPriceMinorUnits
                 priceCandidate = directPriceCandidate
                 priceSource = PriceSourceDiagnostic.EXACT_FARE_ID
-            } else {
+            } else if (etaCandidate != null) {
                 provisionalOrderContainerFound = findOrderContainer(
-                    acceptNode = acceptCandidate!!,
-                    etaNode = etaCandidate!!,
+                    acceptNode = acceptCandidate,
+                    etaNode = etaCandidate,
                     priceNode = null,
                     priceRequired = false,
                     pickupAnchor = pickupAnchorCandidate,
@@ -3118,10 +3193,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         internal fun isDescendantOf(
-            node: AccessibilityNodeInfo,
-            ancestor: AccessibilityNodeInfo,
+            node: AccessibilityNodeInfo?,
+            ancestor: AccessibilityNodeInfo?,
             getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
         ): Boolean {
+            if (node == null || ancestor == null) return false
             if (node == ancestor) return true
             var current: AccessibilityNodeInfo? = getParent(node)
             var depth = 0
@@ -3137,7 +3213,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         internal fun findOrderContainer(
             acceptNode: AccessibilityNodeInfo,
-            etaNode: AccessibilityNodeInfo,
+            etaNode: AccessibilityNodeInfo?,
             priceNode: AccessibilityNodeInfo?,
             priceRequired: Boolean,
             pickupAnchor: AccessibilityNodeInfo? = null,
@@ -3152,7 +3228,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 if (TaxiTestIdentity.packageName(current.packageName?.toString()) == JEENY_PACKAGE) {
                     current.getBoundsInScreen(bounds)
                     if (!bounds.isEmpty) {
-                        val containsEta = isDescendantOf(etaNode, current, getParent)
+                        val containsEta = etaNode == null || isDescendantOf(etaNode, current, getParent)
                         val containsPrice = !priceRequired || (priceNode != null && isDescendantOf(priceNode, current, getParent))
                         val containsPickup = pickupAnchor == null || isDescendantOf(pickupAnchor, current, getParent)
                         val containsDestination = destinationAnchor == null || isDescendantOf(destinationAnchor, current, getParent)
@@ -3466,6 +3542,37 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         ) {
                             return current
                         }
+                    }
+                }
+                current = getParent(current)
+                depth++
+            }
+            return null
+        }
+
+        internal fun findClickablePetraAncestor(
+            target: AccessibilityNodeInfo,
+            orderContainer: AccessibilityNodeInfo?,
+            getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        ): AccessibilityNodeInfo? {
+            var current: AccessibilityNodeInfo? = getParent(target)
+            var depth = 0
+            val bounds = Rect()
+
+            while (current != null && depth < MAX_PETRA_ANCESTOR_DEPTH) {
+                if (orderContainer != null && current == orderContainer) {
+                    break
+                }
+                if (orderContainer != null && !isDescendantOf(current, orderContainer, getParent)) {
+                    break
+                }
+                if (TaxiTestIdentity.packageName(current.packageName?.toString()) != PETRA_PACKAGE) {
+                    break
+                }
+                if (current.isEnabled && current.isVisibleToUser && current.isClickable) {
+                    current.getBoundsInScreen(bounds)
+                    if (!bounds.isEmpty && bounds.width() > 0 && bounds.height() > 0) {
+                        return current
                     }
                 }
                 current = getParent(current)
