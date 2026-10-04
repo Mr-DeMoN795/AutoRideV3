@@ -731,6 +731,15 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     roots.add(windowRoot)
                 }
             }
+            if (roots.isEmpty()) {
+                for (window in windowsList) {
+                    val windowRoot = window.root ?: continue
+                    if (TaxiTestIdentity.packageName(windowRoot.packageName?.toString()) == PETRA_PACKAGE && !roots.contains(windowRoot)) {
+                        roots.add(windowRoot)
+                        break
+                    }
+                }
+            }
         }
         return roots
     }
@@ -2598,6 +2607,15 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     roots.add(windowRoot)
                 }
             }
+            if (roots.isEmpty()) {
+                for (window in windowsList) {
+                    val windowRoot = window.root ?: continue
+                    if (TaxiTestIdentity.packageName(windowRoot.packageName?.toString()) == JEENY_PACKAGE && !roots.contains(windowRoot)) {
+                        roots.add(windowRoot)
+                        break
+                    }
+                }
+            }
         }
         return roots
     }
@@ -2959,6 +2977,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
             Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_CONTINUE")
             AllSupportedWaitingController.clear()
         }
+    }
+
+    internal fun isWaitingPopupShowingOrActive(): Boolean {
+        if (AllSupportedWaitingController.current.isWaiting) return true
+        if (::overlayController.isInitialized && overlayController.isWaitingPopupOwned()) return true
+        return false
     }
 
     internal data class PendingJeenyAction(

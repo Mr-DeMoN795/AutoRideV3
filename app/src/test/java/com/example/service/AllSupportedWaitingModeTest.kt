@@ -3,6 +3,11 @@ package com.example.service
 import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
+import com.example.automation.PriceComparison
+import com.example.automation.PriceCondition
+import com.example.automation.ProviderMode
+import com.example.automation.SettingsSnapshot
+import com.example.automation.TimeCondition
 import com.example.overlay.OverlayController
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -144,5 +149,50 @@ class AllSupportedWaitingModeTest {
         assertTrue(AllSupportedWaitingController.current.isWaiting)
         assertEquals(AcceptedTaxiProvider.PETRA, AllSupportedWaitingController.current.acceptedProvider)
         assertEquals(1, overlay().waitingPopupShowRequestCount)
+    }
+
+    @Test
+    fun `when in all supported mode and auto open map is on it opens the map for Jeeny and Petra`() {
+        AllSupportedWaitingController.enter(AcceptedTaxiProvider.JEENY, "order")
+        overlay().showAllSupportedWaitingPopup(AcceptedTaxiProvider.JEENY, false) {}
+        assertTrue(overlay().isWaitingPopupOwned())
+
+        service.currentSettings = SettingsSnapshot(
+            providerMode = ProviderMode.ALL_SUPPORTED,
+            priceCondition = PriceCondition(false, PriceComparison.GREATER_OR_EQUAL, null),
+            timeCondition = TimeCondition(null),
+            blockedLocations = emptySet<String>(),
+            rejectNonMatching = false,
+            soundOnAccept = true,
+            autoOpenMap = true
+        )
+
+        val jeenyTarget = android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
+            packageName = ProductShellAccessibilityService.JEENY_PACKAGE
+            text = "Directions"
+            isVisibleToUser = true
+            isEnabled = true
+            setBoundsInScreen(android.graphics.Rect(100, 100, 400, 200))
+        }
+        service.freshDirectionsRootProvider = { jeenyTarget }
+        service.directionsNodeClickPerformer = { true }
+
+        val jeenyResult = service.executePostAcceptDirections(service.currentPostAcceptToken)
+        org.junit.Assert.assertNotNull(jeenyResult)
+        assertEquals(1, service.directionsClickCount)
+
+        val petraTarget = android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
+            packageName = ProductShellAccessibilityService.PETRA_PACKAGE
+            viewIdResourceName = ProductShellAccessibilityService.ID_PETRA_NAVIGATE_WITH_GOOGLE_BUTTON
+            isVisibleToUser = true
+            isEnabled = true
+            setBoundsInScreen(android.graphics.Rect(100, 100, 400, 200))
+        }
+        service.freshPetraNavigationRootProvider = { petraTarget }
+        service.petraNavigationNodeClickPerformer = { true }
+
+        val petraResult = service.executePetraPostAcceptNavigation(service.currentPetraPostAcceptToken)
+        org.junit.Assert.assertNotNull(petraResult)
+        assertEquals(1, service.petraNavigationClickCount)
     }
 }

@@ -339,35 +339,26 @@ class OverlayController(
                 return if (event.keyCode == KeyEvent.KEYCODE_BACK) true else super.dispatchKeyEvent(event)
             }
         }.apply {
-            setBackgroundColor(Color.parseColor("#66000000"))
-            isClickable = true
-            isFocusable = true
-            isFocusableInTouchMode = true
             layoutDirection = if (isArabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-            setOnClickListener { /* Outside taps are intentionally consumed. */ }
         }
 
         val density = context.resources.displayMetrics.density
         val screenWidthDp = context.resources.displayMetrics.widthPixels / density
-        val cardWidth = dp((screenWidthDp - 32f).coerceAtLeast(1f).coerceAtMost(440f))
+        val cardWidth = dp((screenWidthDp * 0.76f).coerceIn(260f, 320f))
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(28f), dp(30f), dp(28f), dp(30f))
+            setPadding(dp(16f), dp(16f), dp(16f), dp(14f))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 setColor(Color.parseColor("#FFF8E8"))
                 setStroke(dp(2f), Color.parseColor("#D89A16"))
-                cornerRadius = dp(24f).toFloat()
+                cornerRadius = dp(18f).toFloat()
             }
             layoutParams = FrameLayout.LayoutParams(
                 cardWidth,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            ).apply {
-                leftMargin = dp(16f)
-                rightMargin = dp(16f)
-            }
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         fun centeredText(textValue: String, sizeSp: Float, color: String, bold: Boolean): TextView =
@@ -384,36 +375,38 @@ class OverlayController(
                 )
             }
 
-        card.addView(centeredText(copy.title, 24f, "#332719", true).apply {
-            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(20f)
-        })
-        card.addView(centeredText(copy.acceptedFrom, 18f, "#332719", false).apply {
+        card.addView(centeredText(copy.title, 16f, "#332719", true).apply {
             (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(8f)
         })
-        card.addView(centeredText(copy.providerName, 26f, "#8B6E45", true).apply {
-            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(18f)
+        card.addView(centeredText(copy.acceptedFrom, 13f, "#332719", false).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(3f)
         })
-        card.addView(centeredText(copy.explanation, 17f, "#332719", false).apply {
-            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(26f)
+        card.addView(centeredText(copy.providerName, 16f, "#8B6E45", true).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(8f)
+        })
+        card.addView(centeredText(copy.explanation, 12.5f, "#332719", false).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(14f)
         })
 
         var continueHandled = false
         val continueButton = TextView(context).apply {
             text = copy.continueLabel
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#8B6E45"))
-                cornerRadius = dp(16f).toFloat()
+                cornerRadius = dp(12f).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52f)
-            )
+                dp(130f),
+                dp(38f)
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
             setOnClickListener {
                 if (continueHandled) return@setOnClickListener
                 continueHandled = true
@@ -426,25 +419,27 @@ class OverlayController(
         root.addView(card)
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            cardWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             },
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(28f)
         }
 
         waitingPopupView = root
         return try {
             windowManager.addView(root, params)
             waitingPopupAttachCount++
-            root.requestFocus()
             Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_POPUP_SHOW")
             true
         } catch (e: Exception) {

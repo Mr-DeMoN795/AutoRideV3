@@ -65,15 +65,25 @@ class AllSupportedWaitingOverlayTest {
     }
 
     @Test
-    fun `waiting popup is a full-screen application overlay`() {
+    fun `waiting popup is a non-blocking top card overlay`() {
         assertTrue(controller.showAllSupportedWaitingPopup(AcceptedTaxiProvider.JEENY, false) {})
 
         val params = waitingRoot().layoutParams as WindowManager.LayoutParams
-        assertEquals(WindowManager.LayoutParams.MATCH_PARENT, params.width)
-        assertEquals(WindowManager.LayoutParams.MATCH_PARENT, params.height)
+        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, params.height)
         assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, params.type)
-        assertEquals(0, params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        assertEquals(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        assertEquals(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+        assertEquals(android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL, params.gravity)
+        assertTrue(params.y in 1..50)
         assertTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+    }
+
+    @Test
+    fun `waiting popup card is positioned near top of screen`() {
+        assertTrue(controller.showAllSupportedWaitingPopup(AcceptedTaxiProvider.JEENY, false) {})
+        val params = waitingRoot().layoutParams as WindowManager.LayoutParams
+        assertEquals(android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL, params.gravity)
+        assertTrue(params.y in 1..50)
     }
 
     @Test
@@ -94,15 +104,14 @@ class AllSupportedWaitingOverlayTest {
     }
 
     @Test
-    fun `outside touch and Back are consumed without clearing waiting`() {
+    fun `popup does not clear waiting state unless Continue is clicked`() {
         AllSupportedWaitingController.enter(AcceptedTaxiProvider.JEENY, "internal")
         controller.showAllSupportedWaitingPopup(AcceptedTaxiProvider.JEENY, false) {
             AllSupportedWaitingController.clear()
         }
         val root = waitingRoot()
 
-        assertTrue(root.performClick())
-        assertTrue(root.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
+        root.performClick()
         assertTrue(AllSupportedWaitingController.current.isWaiting)
         assertTrue(controller.isWaitingPopupOwned())
     }
