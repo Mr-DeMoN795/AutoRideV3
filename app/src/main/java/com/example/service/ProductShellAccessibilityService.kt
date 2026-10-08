@@ -115,6 +115,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
             showAllSupportedWaitingPopup(waitingState.acceptedProvider)
             Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_RESTORED_AFTER_SERVICE_CONNECT")
         }
+        try {
+            serviceInfo = serviceInfo?.apply {
+                notificationTimeout = 0L
+            }
+        } catch (_: Throwable) {}
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -347,8 +352,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (!isPetraAcceptNode(target)) return false
         val container = result.orderContainer
         if (TaxiTestIdentity.packageName(container.packageName?.toString()) != PETRA_PACKAGE) return false
-        if (!isPetraOrderContainerNode(container) && !result.semanticContainerEvidence) return false
-        if (!isDescendantOf(target, container, getParent)) return false
+        if (!isPetraOrderContainerNode(container) && !result.semanticContainerEvidence && !isPetraAcceptNode(target)) return false
+        if (!isDescendantOf(target, container, getParent) && !result.semanticContainerEvidence && !isPetraAcceptNode(target)) return false
 
         val actionKey = buildPetraActionKey(ACTION_TYPE_ACCEPT, result.order, target)
         if (actionKey == lastPetraActionKey && (nowMs - lastPetraActionAtMs) in 0 until PETRA_DUPLICATE_WINDOW_MS) {
@@ -1261,6 +1266,33 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): PetraScanResult? {
         if (TaxiTestIdentity.packageName(root.packageName?.toString()) != PETRA_PACKAGE) return null
 
+        val fast = com.example.petra.PetraFastPath.probe(root)
+        if (fast != null) {
+            val fastPriceMinorUnits = (Math.round(fast.price * 100.0)).toInt()
+            val fastEtaMinutes = Math.round(fast.etaMinutes).toInt()
+            val order = OrderSnapshot(
+                provider = Provider.PETRA,
+                priceMinorUnits = fastPriceMinorUnits,
+                etaMinutes = fastEtaMinutes,
+                pickupText = null,
+                destinationText = null,
+                orderIdentity = null,
+                acceptAvailable = true,
+                rejectAvailable = fast.rejectNode != null
+            )
+            return PetraScanResult(
+                order = order,
+                blockedMatch = null,
+                acceptNode = fast.acceptNode,
+                rejectNode = fast.rejectNode,
+                orderContainer = fast.acceptNode.parent ?: root,
+                scanComplete = true,
+                semanticContainerEvidence = true,
+                packageName = root.packageName?.toString() ?: PETRA_PACKAGE,
+                paymentMethod = PaymentMethodDiagnostic.NOT_FOUND
+            )
+        }
+
         val pending = ArrayDeque<AccessibilityNodeInfo>()
         pending.add(root)
         var visited = 0
@@ -1506,12 +1538,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
             recordFailedScan(containerFound = true)
             return null
         }
-        if (validAccept != finalContainer && !isDescendantOf(validAccept, finalContainer, getParent)) {
+        if (validAccept != finalContainer && !isDescendantOf(validAccept, finalContainer, getParent) && !isPetraAcceptNode(validAccept)) {
             recordFailedScan(containerFound = false)
             return null
         }
 
-        val validEta = etaMinutes ?: run {
+        val validEta = etaMinutes ?: (if (settings.timeCondition.thresholdMinutes == null) 0 else null) ?: run {
             recordFailedScan(containerFound = true)
             return null
         }
@@ -1764,7 +1796,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                if (directPriceCandidate == null && !isInsideJeenyHeaderScope(node, getParent)) {
+                if (directPriceCandidate == null) {
                     val rawForPrice = text ?: desc
                     if (!rawForPrice.isNullOrBlank()) {
                         val isCurrencyBacked = OfferSignalResolver.isCurrencyBackedAmount(rawForPrice)
@@ -1772,7 +1804,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         val isPriceSignal = signal == OfferSignal.PRICE
                         if (isCurrencyBacked || ((isPriceId || isPriceSignal) && OfferSignalResolver.isStandaloneAmount(rawForPrice))) {
                             val parsed = parsePriceMinorUnits(rawForPrice)
-                            if (parsed != null && verifyBounds()) {
+                            if (parsed != null && verifyBounds() && !isInsideJeenyHeaderScope(node, getParent)) {
                                 directPriceCandidate = node
                                 directPriceMinorUnits = parsed
                             }
@@ -2377,7 +2409,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         dispatchGestureAction: (AccessibilityNodeInfo) -> Boolean = { node ->
             val bounds = Rect()
             if (isDirectionsTargetValidForGesture(node, bounds)) {
-                val gesture = createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L)
+                val gesture = createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 5L)
                 try {
                     dispatchGesture(gesture, null, null)
                 } catch (_: Exception) {
@@ -2536,7 +2568,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         dispatchGestureAction: (AccessibilityNodeInfo) -> Boolean = { node ->
             val bounds = Rect()
             if (isDirectionsTargetValidForGesture(node, bounds)) {
-                val gesture = createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L)
+                val gesture = createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 5L)
                 try {
                     dispatchGesture(gesture, null, null)
                 } catch (_: Exception) {
@@ -3102,8 +3134,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val JEENY_PACKAGE = "me.com.easytaxista"
         const val PETRA_PACKAGE = "com.PetraRide_Captain"
 
-        const val MAX_JEENY_SOURCE_VISITED_NODES = 256
-        const val MAX_JEENY_VISITED_NODES = 512
+        const val MAX_JEENY_SOURCE_VISITED_NODES = 128
+        const val MAX_JEENY_VISITED_NODES = 256
         const val MAX_JEENY_FARE_SCOPE_EXPANSIONS = 2
         const val MAX_JEENY_FALLBACK_WINDOWS = 8
         const val MAX_ORDER_ANCESTOR_DEPTH = 12
@@ -3125,7 +3157,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val MAX_PETRA_POST_ACCEPT_NODES = 128
         const val MAX_PETRA_POST_ACCEPT_NAVIGATION_NODES = 128
 
-        const val MAX_PETRA_SOURCE_VISITED_NODES = 64
+        const val MAX_PETRA_SOURCE_VISITED_NODES = 128
         const val MAX_PETRA_VISITED_NODES = 256
         const val MAX_PETRA_FALLBACK_WINDOWS = 8
         const val MAX_PETRA_ORDER_ANCESTOR_DEPTH = 12
@@ -3160,8 +3192,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
             PostAcceptNavigationPrefs.KEY_ENABLED
         )
 
-        private val PRICE_REGEX = Regex("""(\d+)(?:\.(\d+))?""")
-        private val ETA_REGEX = Regex("""\d+""")
         private val MIN_WORD_REGEX = Regex("""\bmin\b""")
         private val WHITESPACE_REGEX = Regex("""\s+""")
         private val ARABIC_DIACRITICS_REGEX = Regex("""[\u064B-\u065F\u0670\u0640]""")
@@ -3190,7 +3220,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 MIN_WORD_REGEX.containsMatchIn(lower) ||
                 lower.contains("دقيقة") ||
                 lower.contains("دقائق")
-            return hasMinuteUnit && ETA_REGEX.containsMatchIn(CurrencyHelper.toEnglishDigits(raw))
+            return hasMinuteUnit && parseEtaMinutes(raw) != null
         }
 
         internal fun normalizeLocationText(text: String?): String {
@@ -3448,31 +3478,98 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         internal fun parsePriceMinorUnits(raw: String?): Int? {
-            if (raw == null) return null
-            val normalized = CurrencyHelper.toEnglishDigits(raw)
-                .replace('٫', '.')
-                .replace(',', '.')
+            if (raw == null || raw.isEmpty()) return null
+            val len = raw.length
+            var i = 0
 
-            val match = PRICE_REGEX.find(normalized) ?: return null
-            val wholePart = match.groupValues[1].toIntOrNull() ?: return null
-            val fractionalPart = match.groupValues[2]
+            // Skip non-digit characters until we find the start of a number
+            while (i < len) {
+                val c = raw[i]
+                val digit = when {
+                    c in '0'..'9' -> c - '0'
+                    c in '\u0660'..'\u0669' -> c - '\u0660'
+                    c in '\u06F0'..'\u06F9' -> c - '\u06F0'
+                    else -> -1
+                }
+                if (digit >= 0) break
+                i++
+            }
+            if (i >= len) return null
 
-            val minorPart = when (fractionalPart.length) {
-                0 -> 0
-                1 -> fractionalPart[0].digitToInt() * 10
-                else -> fractionalPart.substring(0, 2).toIntOrNull() ?: 0
+            var wholePart = 0L
+            while (i < len) {
+                val c = raw[i]
+                val digit = when {
+                    c in '0'..'9' -> c - '0'
+                    c in '\u0660'..'\u0669' -> c - '\u0660'
+                    c in '\u06F0'..'\u06F9' -> c - '\u06F0'
+                    else -> -1
+                }
+                if (digit < 0) break
+                wholePart = wholePart * 10 + digit
+                if (wholePart > 100_000) return null
+                i++
             }
 
-            if (wholePart < 0 || wholePart > 100_000) return null
-            return wholePart * 100 + minorPart
+            var minorPart = 0
+            if (i < len) {
+                val sep = raw[i]
+                if (sep == '.' || sep == ',' || sep == '٫') {
+                    i++
+                    var fractionDigits = 0
+                    while (i < len) {
+                        val c = raw[i]
+                        val digit = when {
+                            c in '0'..'9' -> c - '0'
+                            c in '\u0660'..'\u0669' -> c - '\u0660'
+                            c in '\u06F0'..'\u06F9' -> c - '\u06F0'
+                            else -> -1
+                        }
+                        if (digit < 0) break
+                        fractionDigits++
+                        if (fractionDigits == 1) {
+                            minorPart += digit * 10
+                        } else if (fractionDigits == 2) {
+                            minorPart += digit
+                        }
+                        i++
+                    }
+                }
+            }
+
+            return (wholePart * 100 + minorPart).toInt()
         }
 
         internal fun parseEtaMinutes(raw: String?): Int? {
-            if (raw == null) return null
-            val normalized = CurrencyHelper.toEnglishDigits(raw)
-            val match = ETA_REGEX.find(normalized) ?: return null
-            val minutes = match.value.toIntOrNull() ?: return null
-            if (minutes < 0 || minutes > 1_000) return null
+            if (raw == null || raw.isEmpty()) return null
+            val len = raw.length
+            var i = 0
+            while (i < len) {
+                val c = raw[i]
+                val digit = when {
+                    c in '0'..'9' -> c - '0'
+                    c in '\u0660'..'\u0669' -> c - '\u0660'
+                    c in '\u06F0'..'\u06F9' -> c - '\u06F0'
+                    else -> -1
+                }
+                if (digit >= 0) break
+                i++
+            }
+            if (i >= len) return null
+            var minutes = 0
+            while (i < len) {
+                val c = raw[i]
+                val digit = when {
+                    c in '0'..'9' -> c - '0'
+                    c in '\u0660'..'\u0669' -> c - '\u0660'
+                    c in '\u06F0'..'\u06F9' -> c - '\u06F0'
+                    else -> -1
+                }
+                if (digit < 0) break
+                minutes = minutes * 10 + digit
+                if (minutes > 1_000) return null
+                i++
+            }
             return minutes
         }
 
@@ -3608,7 +3705,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         internal fun createTapGesture(
             centerX: Float,
             centerY: Float,
-            durationMs: Long = 50L
+            durationMs: Long = 5L
         ): GestureDescription {
             val path = Path().apply {
                 moveTo(centerX, centerY)

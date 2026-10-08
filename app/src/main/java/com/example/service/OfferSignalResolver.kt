@@ -74,9 +74,28 @@ internal object OfferSignalResolver {
 
     fun isPriceResourceId(resourceId: String?): Boolean {
         val suffix = resourceSuffix(resourceId) ?: return false
+        return isPriceResourceSuffix(suffix)
+    }
+
+    fun isPriceResourceSuffix(suffix: String?): Boolean {
+        if (suffix == null) return false
         val clean = suffix.removePrefix("tv_").removePrefix("txt_").removePrefix("text_").removePrefix("item_")
         if (clean in priceIds || suffix in priceIds) return true
         return clean.contains("price") || clean.contains("fare") || clean.contains("cost") || clean.contains("amount")
+    }
+
+    private fun matchNormalizedLabel(label: String): OfferSignal {
+        return when {
+            label in acceptLabels -> OfferSignal.ACCEPT
+            label in rejectLabels -> OfferSignal.REJECT
+            label in priceLabels -> OfferSignal.PRICE
+            isCurrencyBackedAmount(label) -> OfferSignal.PRICE
+            isCurrencyLabel(label) -> OfferSignal.CURRENCY
+            label in pickupLabels -> OfferSignal.PICKUP
+            label in destinationLabels -> OfferSignal.DESTINATION
+            isEtaValue(label) -> OfferSignal.ETA
+            else -> OfferSignal.UNKNOWN
+        }
     }
 
     fun resolve(
@@ -85,7 +104,7 @@ internal object OfferSignalResolver {
         contentDescription: String?
     ): OfferSignal {
         val suffix = resourceSuffix(resourceId)
-        if (isPriceResourceId(resourceId)) return OfferSignal.PRICE
+        if (isPriceResourceSuffix(suffix)) return OfferSignal.PRICE
         when (suffix) {
             in acceptIds -> return OfferSignal.ACCEPT
             in rejectIds -> return OfferSignal.REJECT
@@ -95,17 +114,18 @@ internal object OfferSignalResolver {
             in containerIds -> return OfferSignal.ORDER_CONTAINER
         }
 
-        for (raw in listOf(text, contentDescription)) {
-            val label = normalizeLabel(raw) ?: continue
-            when {
-                label in acceptLabels -> return OfferSignal.ACCEPT
-                label in rejectLabels -> return OfferSignal.REJECT
-                label in priceLabels -> return OfferSignal.PRICE
-                isCurrencyBackedAmount(label) -> return OfferSignal.PRICE
-                isCurrencyLabel(label) -> return OfferSignal.CURRENCY
-                label in pickupLabels -> return OfferSignal.PICKUP
-                label in destinationLabels -> return OfferSignal.DESTINATION
-                isEtaValue(label) -> return OfferSignal.ETA
+        if (text != null) {
+            val label = normalizeLabel(text)
+            if (label != null) {
+                val signal = matchNormalizedLabel(label)
+                if (signal != OfferSignal.UNKNOWN) return signal
+            }
+        }
+        if (contentDescription != null) {
+            val label = normalizeLabel(contentDescription)
+            if (label != null) {
+                val signal = matchNormalizedLabel(label)
+                if (signal != OfferSignal.UNKNOWN) return signal
             }
         }
         return OfferSignal.UNKNOWN
@@ -158,17 +178,58 @@ internal object OfferSignalResolver {
     }
 
     fun resourceSuffix(resourceId: String?): String? {
-        val rawSuffix = resourceId?.substringAfterLast('/')?.trim()?.lowercase()
-        if (rawSuffix.isNullOrEmpty()) return null
-        return rawSuffix.replace(Regex("[_-]+"), "_").trim('_')
+        if (resourceId.isNullOrEmpty()) return null
+        val slashIdx = resourceId.lastIndexOf('/')
+        val start = if (slashIdx >= 0) slashIdx + 1 else 0
+        if (start >= resourceId.length) return null
+
+        val sb = java.lang.StringBuilder(resourceId.length - start)
+        var lastWasUnderscore = true // prevents leading underscores
+        for (i in start until resourceId.length) {
+            val c = resourceId[i].lowercaseChar()
+            if (c == '_' || c == '-') {
+                if (!lastWasUnderscore) {
+                    sb.append('_')
+                    lastWasUnderscore = true
+                }
+            } else if (!c.isWhitespace()) {
+                sb.append(c)
+                lastWasUnderscore = false
+            }
+        }
+        if (sb.isNotEmpty() && sb.last() == '_') {
+            sb.setLength(sb.length - 1)
+        }
+        return if (sb.isEmpty()) null else sb.toString()
     }
 
-    private val BIDI_AND_SPACE_REGEX = Regex("[\\u200E\\u200F\\u200B\\u202A-\\u202E\\u2066-\\u2069\\uFEFF\\u00A0]")
+    private fun isBidiOrInvisible(c: Char): Boolean {
+        return c == '\u200E' || c == '\u200F' || c == '\u200B' || c == '\uFEFF' || c == '\u00A0' ||
+            (c in '\u202A'..'\u202E') || (c in '\u2066'..'\u2069')
+    }
 
     private fun normalizeLabel(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val cleaned = raw.replace(BIDI_AND_SPACE_REGEX, " ")
-        return cleaned.trim().lowercase().replace(Regex("\\s+"), " ")
+        val len = raw.length
+        val sb = java.lang.StringBuilder(len)
+        var lastWasSpace = true // skip leading whitespace
+        for (i in 0 until len) {
+            val c = raw[i]
+            val isSpace = c.isWhitespace() || isBidiOrInvisible(c)
+            if (isSpace) {
+                if (!lastWasSpace) {
+                    sb.append(' ')
+                    lastWasSpace = true
+                }
+            } else {
+                sb.append(c.lowercaseChar())
+                lastWasSpace = false
+            }
+        }
+        if (sb.isNotEmpty() && sb.last() == ' ') {
+            sb.setLength(sb.length - 1)
+        }
+        return if (sb.isEmpty()) null else sb.toString()
     }
 
     private fun normalizeDigitsAndDecimal(raw: String?): String? {

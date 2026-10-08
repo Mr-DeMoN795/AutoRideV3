@@ -9,8 +9,8 @@ import com.example.service.CurrencyHelper
 //   - the reject marker is the EXACT word رفض
 object PetraOrderParser {
 
-    private val PRICE_PATTERN = Regex("""(\d+(?:\.\d+)?)\s*د\s*\.\s*أ\.?""")
-    private val PRICE_PREFIX_PATTERN = Regex("""د\s*\.\s*أ\s*(\d+(?:\.\d+)?)""")
+    private val PRICE_PATTERN = Regex("""(\d+(?:\.\d+)?)\s*د\s*\.\s*[أا]\.?""")
+    private val PRICE_PREFIX_PATTERN = Regex("""د\s*\.\s*[أا]\.?\s*(\d+(?:\.\d+)?)""")
 
     private val TIME_DISTANCE_PATTERN = Regex(
         """(\d+(?:\.\d+)?)\s*دقيقة\s*[\u2022•\-\–]\s*(\d+(?:\.\d+)?)\s*كم"""
