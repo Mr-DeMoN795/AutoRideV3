@@ -50,7 +50,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.account.PublicAccountId
 import com.example.service.ProductShellAccessibilityService
 import com.example.service.KeepAliveService
@@ -69,6 +73,7 @@ import com.example.service.SubscriptionResiliencePolicy
 import com.example.service.SubscriptionUiPolicy
 import com.example.service.PhoneHelper
 import com.example.service.PostAcceptNavigationPrefs
+import com.example.service.DeviceProtectionHelper
 import com.example.service.TaxiApp
 import com.example.service.TaxiAppPrefs
 import com.example.settings.RejectSettings
@@ -165,7 +170,6 @@ class MainActivity : ComponentActivity() {
             var startupBlockDisabled by remember { mutableStateOf(false) }
             var startupSubscriptionState by remember { mutableStateOf(SubscriptionState.loading()) }
             var startupCheckTrigger by remember { mutableIntStateOf(0) }
-            var startupPlansRequest by remember { mutableIntStateOf(0) }
             // Device-registration state resolved on the loading page. This makes the
             // EXISTING loading/checking page the ONE decision point for whether a
             // not-logged-in device is NEW / REGISTERED / UNKNOWN before any Auth
@@ -269,13 +273,21 @@ isStartupLoading = false
                             startupSubscriptionState = SubscriptionStateStore.load(
                                 DeviceSessionPrefs.get(applicationContext), FirebaseManager.currentFirestoreUid(),
                                 DeviceManager.getEffectiveNow(DeviceSessionPrefs.get(applicationContext)))
-                            startupBlockTrialEnded = SubscriptionUiPolicy.shouldShowExpiredDialog(startupSubscriptionState)
+                            startupBlockTrialEnded = false
+                            isStartupLoading = false
+                            if (!hasAcceptedRules) {
+                                showRulesPopup = true
+                            }
                         }
                         DeviceManager.STARTUP_SUBSCRIPTION_ENDED -> {
                             startupSubscriptionState = SubscriptionStateStore.load(
                                 DeviceSessionPrefs.get(applicationContext), FirebaseManager.currentFirestoreUid(),
                                 DeviceManager.getEffectiveNow(DeviceSessionPrefs.get(applicationContext)))
-                            startupBlockSubEnded = SubscriptionUiPolicy.shouldShowExpiredDialog(startupSubscriptionState)
+                            startupBlockSubEnded = false
+                            isStartupLoading = false
+                            if (!hasAcceptedRules) {
+                                showRulesPopup = true
+                            }
                         }
                         DeviceManager.STARTUP_DISABLED -> startupBlockDisabled = true
                         else -> { /* STARTUP_PENDING / STARTUP_REJECTED are no longer produced */ }
@@ -357,76 +369,6 @@ isStartupLoading = false
                 }
             }
 
-            // ⛔ Trial / Subscription ended popups over the loading screen
-            if (isStartupLoading && SubscriptionUiPolicy.shouldShowExpiredDialog(startupSubscriptionState)) {
-                val blockDirection = if (appLanguageState == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
-                CompositionLocalProvider(LocalLayoutDirection provides blockDirection) {
-                    AlertDialog(
-                        onDismissRequest = { /* Dismiss via buttons only */ },
-                        title = {
-                            Text(
-                                text = if (startupBlockTrialEnded)
-                                    (if (appLanguageState == "ar") "انتهت الفترة التجريبية المجانية" else "Your Free Trial Has Ended")
-                                else
-                                    (if (appLanguageState == "ar") "انتهى اشتراكك" else "Your Subscription Has Ended"),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        text = {
-                            Text(
-                                text = if (appLanguageState == "ar") "قم بتجديد الاشتراك للاستمرار في استخدام التطبيق." else "Renew your subscription to continue using the app.",
-                                color = Color(0xFFB0B0B0)
-                            )
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    startupBlockTrialEnded = false
-                                    startupBlockSubEnded = false
-                                    isStartupLoading = false
-                                    startupPlansRequest++
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B6E45))
-                            ) {
-                                Text(
-                                    text = if (appLanguageState == "ar") "تجديد الاشتراك" else "Renew Subscription",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = {
-                                startupBlockTrialEnded = false
-                                startupBlockSubEnded = false
-                                finish()
-                            }) {
-                                Text(text = if (appLanguageState == "ar") "إغلاق" else "Close", color = Color.Gray)
-                            }
-                        },
-                        containerColor = Color(0xFF1F1F26)
-                    )
-                }
-            }
-
-            // While the verified-expired flow is visible, observe server-backed
-            // renewal changes. A transition to ACTIVE dismisses the stale dialog
-            // and re-runs the complete startup/ownership verification.
-            DisposableEffect(isLoggedInState, startupBlockTrialEnded, startupBlockSubEnded) {
-                var renewalRegistration: com.google.firebase.firestore.ListenerRegistration? = null
-                if (isLoggedInState && (startupBlockTrialEnded || startupBlockSubEnded)) {
-                    renewalRegistration = DeviceManager.listenToSubscriptionFromFirestore(applicationContext) { state ->
-                        if (state.status == SubscriptionStatus.ACTIVE) {
-                            startupSubscriptionState = state
-                            startupBlockTrialEnded = false
-                            startupBlockSubEnded = false
-                            startupCheckTrigger++
-                        }
-                    }
-                }
-                onDispose { renewalRegistration?.remove() }
-            }
 
             // ⏳ Disabled-account status popover (server-controlled account lock).
             // Registration no longer has pending/rejected approval states; only an
@@ -788,7 +730,6 @@ if (!isLoggedInState) {
                                         isLoggedInState = false
                                     },
                                     isLoggedIn = isLoggedInState,
-                                    pendingPlansRequest = startupPlansRequest,
                                     modifier = Modifier.padding(innerPadding)
                                 )
                             }
@@ -1095,7 +1036,6 @@ fun AutoClickerDashboard(
     onLanguageChanged: (String) -> Unit,
     onLogout: () -> Unit,
     isLoggedIn: Boolean,
-    pendingPlansRequest: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1111,6 +1051,7 @@ fun AutoClickerDashboard(
 
     // Preferences & Interactive UI States
     val prefs = remember { DeviceSessionPrefs.get(context) }
+    val coroutineScope = rememberCoroutineScope()
     fun t(ar: String, en: String): String = if (appLanguage == "ar") ar else en
 
     val alignEnd = Alignment.Start
@@ -1127,8 +1068,6 @@ fun AutoClickerDashboard(
     }
     val isSubscribed = subscriptionState.status == SubscriptionStatus.ACTIVE
     val subscriptionExpiresAtMs = subscriptionState.expiresAtMs
-    var showSubscriptionPlansDialog by remember { mutableStateOf(false) }
-    var showCliqDetailsDialog by remember { mutableStateOf(false) }
     var showSubscriptionWarningDialog by remember { mutableStateOf(false) }
     var hasShownSubscriptionWarningForThisExpiry by remember { mutableStateOf(0L) }
 
@@ -1202,12 +1141,6 @@ fun AutoClickerDashboard(
         }
     }
 
-    // 🔁 Consume one-shot request from the startup "Renew" button to open the plans dialog
-    LaunchedEffect(pendingPlansRequest) {
-        if (pendingPlansRequest > 0) {
-            showSubscriptionPlansDialog = true
-        }
-    }
     var priceCondition by remember { mutableStateOf(prefs.getFloat("price_condition", 2.50f)) }
     var timeCondition by remember { mutableIntStateOf(prefs.getInt("time_condition", 0)) }
     var soundOnAccept by remember { mutableStateOf(prefs.getBoolean("sound_on_accept", true)) }
@@ -1236,6 +1169,9 @@ fun AutoClickerDashboard(
 
     var isPriceSet by remember { mutableStateOf(prefs.getBoolean("is_price_set", false)) }
     var isTimeSet by remember { mutableStateOf(prefs.getBoolean("is_time_set", false)) }
+    var isSeparateConditionsEnabled by remember {
+        mutableStateOf(prefs.getBoolean(com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED, false))
+    }
 
     // Sync state dynamically if changed in background/bubble service
     DisposableEffect(prefs) {
@@ -1254,6 +1190,8 @@ fun AutoClickerDashboard(
                 "is_price_enabled" -> isPriceEnabled = sharedPreferences.getBoolean("is_price_enabled", true)
                 "is_price_set" -> isPriceSet = sharedPreferences.getBoolean("is_price_set", false)
                 "is_time_set" -> isTimeSet = sharedPreferences.getBoolean("is_time_set", false)
+                com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED ->
+                    isSeparateConditionsEnabled = sharedPreferences.getBoolean(com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED, false)
             }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -1355,7 +1293,6 @@ fun AutoClickerDashboard(
                 subscriptionStatus = subscriptionState.status,
                 subscriptionRemaining = formatRelativeRemainingTime(subscriptionExpiresAtMs, appLanguage),
                 onBack = { showFullUserProfileScreen = false },
-                onResubscribe = { showSubscriptionPlansDialog = true },
                 onJoinGroup = {
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://chat.whatsapp.com/D1lKKHZyGtq5Wpu0EORDMw?s=cl&p=a&mlu=0&ilr=0")))
@@ -1388,12 +1325,10 @@ fun AutoClickerDashboard(
                 },
                 onAccessibilityFix = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                 onBatteryFix = {
-                    val action = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
-                    } else Settings.ACTION_SETTINGS
-                    context.startActivity(Intent(action).apply {
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) data = Uri.parse("package:${context.packageName}")
-                    })
+                    DeviceProtectionHelper.requestBatteryOptimizationExemption(context)
+                },
+                onBrandFix = {
+                    DeviceProtectionHelper.openBrandProtectionSettings(context)
                 },
                 onNotificationsFix = {
                     val intent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -1404,6 +1339,43 @@ fun AutoClickerDashboard(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
                     }
                     context.startActivity(intent)
+                },
+                onCleanCache = {
+                    coroutineScope.launch(Dispatchers.IO) {
+                        try {
+                            // 1. مسح مجلد الكاش المؤقت الداخلي
+                            context.cacheDir?.deleteRecursively()
+                            // 2. مسح كاش الأكواد المؤقت
+                            context.codeCacheDir?.deleteRecursively()
+                            // 3. مسح الكاش الخارجي إن وجد
+                            context.externalCacheDir?.deleteRecursively()
+
+                            // 4. تصفير متحكم الانتظار والاتصالات
+                            try {
+                                com.example.service.AllSupportedWaitingController.reset()
+                            } catch (_: Throwable) {}
+
+                            // 5. تحديث الصلاحيات وإظهار الـ Toast على الـ Main Thread
+                            withContext(Dispatchers.Main) {
+                                viewModel.checkPermissions(context)
+                                val msg = if (appLanguage == "ar") {
+                                    "✓ تم مسح الذاكرة المؤقتة وتحديث الاتصالات بنجاح"
+                                } else {
+                                    "✓ Cache cleared and connections refreshed successfully"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (e: Exception) {
+                            withContext(Dispatchers.Main) {
+                                val errMsg = if (appLanguage == "ar") {
+                                    "تم التحديث مع تعذر حذف بعض الملفات المؤقتة"
+                                } else {
+                                    "Updated with some temporary files in use"
+                                }
+                                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
                 }
             )
             else -> AutoRideHomeScreen(
@@ -1413,13 +1385,17 @@ fun AutoClickerDashboard(
                 soundEnabled = soundOnAccept,
                 rejectEnabled = rejectWithX,
                 navigationEnabled = postAcceptNavigationEnabled,
-                conditionSummary = OrderConditionSummary.format(
-                    isArabic = appLanguage == "ar",
-                    priceEnabled = isPriceEnabled,
-                    priceGreater = isPriceGreater,
-                    price = priceCondition,
-                    timeMinutes = timeCondition
-                ),
+                conditionSummary = if (isSeparateConditionsEnabled) {
+                    if (appLanguage == "ar") "شروط مخصصة (جيني • بترا)" else "Separate Rules (Jeeny • Petra)"
+                } else {
+                    OrderConditionSummary.format(
+                        isArabic = appLanguage == "ar",
+                        priceEnabled = isPriceEnabled,
+                        priceGreater = isPriceGreater,
+                        price = priceCondition,
+                        timeMinutes = timeCondition
+                    )
+                },
                 blockedLocations = blockedLocations.toList().sorted(),
                 onProfile = { showFullUserProfileScreen = true },
                 onOptions = { showPermissionsDialog = true },
@@ -1436,7 +1412,7 @@ fun AutoClickerDashboard(
                         },
                         start = {
                             if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
-                                showSubscriptionPlansDialog = true
+                                Toast.makeText(context, t("انتهت مدة اشتراكك", "Your subscription has expired"), Toast.LENGTH_LONG).show()
                             } else if (!SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)) {
                                 Toast.makeText(context, t("تعذر التحقق من الاشتراك", "Subscription could not be verified"), Toast.LENGTH_LONG).show()
                             } else if (!isAccessibilityEnabled || !isOverlayEnabled) {
@@ -1469,654 +1445,17 @@ fun AutoClickerDashboard(
                     PostAcceptNavigationPrefs.write(context, postAcceptNavigationEnabled)
                 },
                 onOrderConditions = { showConditionsDialog = true },
-                onBlockedLocations = { showBlockedLocationsDialog = true }
+                onBlockedLocations = { showBlockedLocationsDialog = true },
+                batteryGranted = isBatteryIgnoring,
+                onBatteryFix = {
+                    DeviceProtectionHelper.requestBatteryOptimizationExemption(context)
+                },
+                onBrandFix = {
+                    DeviceProtectionHelper.openBrandProtectionSettings(context)
+                }
             )
         }
 
-        if (false) LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(bottom = 32.dp, top = 8.dp)
-        ) {
-            // 1. Header Bar: Profile Icon (Left), Title (Middle), Language + Menu (Right)
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    // Left: Profile button
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF1E1E24))
-                            .clickable { showFullUserProfileScreen = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Person,
-                            contentDescription = t("الملف الشخصي", "User Profile"),
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    // Middle: Auto Ride Title
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Auto Ride",
-                            color = Color(0xFF8B6E45),
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    // Right: Language Toggle + Menu button
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Language Toggle Chip
-                        Box(
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E1E24))
-                                .clickable {
-                                    val newLang = if (appLanguage == "ar") "en" else "ar"
-                                    try {
-                                        val locale = java.util.Locale(newLang)
-                                        java.util.Locale.setDefault(locale)
-                                        val config = context.resources.configuration
-                                        config.setLocale(locale)
-                                        context.resources.updateConfiguration(config, context.resources.displayMetrics)
-                                    } catch (e: Exception) {
-                                        e.printStackTrace()
-                                    }
-                                    onLanguageChanged(newLang)
-                                }
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (appLanguage == "ar") "EN" else "عربي",
-                                color = Color(0xFF8B6E45),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        // Menu button
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF1E1E24))
-                                .clickable { showPermissionsDialog = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = t("القائمة", "Settings"),
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Big Run App Circular Button
-            item {
-                val isAccessEnabled = isAccessibilityEnabled && isOverlayEnabled
-                val isOverlayActive = isOverlayActiveState
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(220.dp)
-                            .clip(CircleShape)
-                            .background(if (isOverlayActive) Color(0xFFEF5858) else Color(0xFF8B6E45))
-                            .clickable {
-                                if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
-                                    showSubscriptionPlansDialog = true
-                                    Toast.makeText(context, t("الرجاء تفعيل الاشتراك أولاً لتشغيل التطبيق!", "Please activate your subscription first to run the app!"), Toast.LENGTH_LONG).show()
-                                } else if (!SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)) {
-                                    Toast.makeText(context, t("تعذر التحقق من الاشتراك. تحقق من الاتصال ثم أعد المحاولة.", "Subscription could not be verified. Check your connection and retry."), Toast.LENGTH_LONG).show()
-                                } else if (!isAccessEnabled) {
-                                    showPermissionsDialog = true
-                                    Toast.makeText(context, t("الرجاء تفعيل صلاحيات الوصول أولاً!", "Please enable accessibility permissions first!"), Toast.LENGTH_SHORT).show()
-                                } else if (!isPriceSet || !isTimeSet) {
-                                    showConditionsDialog = true
-                                    Toast.makeText(context, t("الرجاء إدخال السعر والوقت المطلوبة أولاً!", "Please enter the required price and time first!"), Toast.LENGTH_LONG).show()
-                                } else {
-                                    if (isOverlayActive) {
-                                        // Stop Overlay
-                                        val intent = Intent(context, ProductShellAccessibilityService::class.java).apply {
-                                            action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
-                                        }
-                                        context.startService(intent)
-Toast.makeText(context, t("تم إيقاف التطبيق", "App stopped"), Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        // Start Overlay
-                                        val intent = Intent(context, ProductShellAccessibilityService::class.java).apply {
-                                            action = ProductShellAccessibilityService.ACTION_START_OVERLAY
-                                        }
-                                        context.startService(intent)
-Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App started successfully"), Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        // Inner circle stroke (clean white)
-                        Box(
-                            modifier = Modifier
-                                .size(190.dp)
-                                .border(3.dp, Color.White.copy(alpha = 0.6f), CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (isOverlayActive) t("إيقاف التطبيق", "Stop App") else t("Run App", "Run App"),
-                                color = Color.White,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Sound Checkbox Row centered horizontally
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            val newValue = !soundOnAccept
-                            soundOnAccept = newValue
-                            prefs.edit().putBoolean("sound_on_accept", newValue).apply()
-                            if (!newValue) {
-                                com.example.service.SoundHelper.stopAcceptSound()
-                            }
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = t("صوت عند قبول الطلب", "Sound on Order Acceptance"),
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (soundOnAccept) t("مفعل", "Enabled") else t("غير مفعل", "Disabled"),
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Checkbox(
-                        checked = soundOnAccept,
-                        onCheckedChange = null,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = Color(0xFF8B6E45),
-                            uncheckedColor = Color.LightGray,
-                            checkmarkColor = Color(0xFF17191A)
-                        )
-                    )
-                }
-            }
-
-            // 4a. Taxi App Chooser — exactly ONE selection mode is active (mutually exclusive
-            // radio buttons). ALL_SUPPORTED intentionally maps that one mode to both production apps.
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A21)),
-                    border = BorderStroke(1.dp, Color(0xFF8B6E45).copy(alpha = 0.3f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = t("تطبيق التكسي", "Taxi App"),
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = t("اختر تطبيق التكسي الذي سيكتشفه التطبيق", "Choose which taxi app Auto Ride detects."),
-                            color = Color(0xFFB8B8B8),
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selectedTaxiApp == TaxiApp.JEENY) Color(0xFF8B6E45).copy(alpha = 0.16f) else Color(0xFF222229))
-                                .clickable {
-                                    selectedTaxiApp = TaxiApp.JEENY
-                                    TaxiAppPrefs.write(context, TaxiApp.JEENY)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selectedTaxiApp == TaxiApp.JEENY,
-                                onClick = {
-                                    selectedTaxiApp = TaxiApp.JEENY
-                                    TaxiAppPrefs.write(context, TaxiApp.JEENY)
-                                },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = Color(0xFF8B6E45),
-                                    unselectedColor = Color.LightGray
-                                )
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = t("جيني", "Jeeny"),
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selectedTaxiApp == TaxiApp.PETRA_RIDE) Color(0xFF8B6E45).copy(alpha = 0.16f) else Color(0xFF222229))
-                                .clickable {
-                                    selectedTaxiApp = TaxiApp.PETRA_RIDE
-                                    TaxiAppPrefs.write(context, TaxiApp.PETRA_RIDE)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selectedTaxiApp == TaxiApp.PETRA_RIDE,
-                                onClick = {
-                                    selectedTaxiApp = TaxiApp.PETRA_RIDE
-                                    TaxiAppPrefs.write(context, TaxiApp.PETRA_RIDE)
-                                },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = Color(0xFF8B6E45),
-                                    unselectedColor = Color.LightGray
-                                )
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = t("بترا رايد", "Petra Ride"),
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selectedTaxiApp == TaxiApp.ALL_SUPPORTED) Color(0xFF8B6E45).copy(alpha = 0.16f) else Color(0xFF222229))
-                                .clickable {
-                                    selectedTaxiApp = TaxiApp.ALL_SUPPORTED
-                                    TaxiAppPrefs.write(context, TaxiApp.ALL_SUPPORTED)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selectedTaxiApp == TaxiApp.ALL_SUPPORTED,
-                                onClick = {
-                                    selectedTaxiApp = TaxiApp.ALL_SUPPORTED
-                                    TaxiAppPrefs.write(context, TaxiApp.ALL_SUPPORTED)
-                                },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = Color(0xFF8B6E45),
-                                    unselectedColor = Color.LightGray
-                                )
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.taxi_app_all_supported),
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-
-                        if (selectedTaxiApp == TaxiApp.PETRA_RIDE) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = t("سيتم البحث عن الطلبات المطابقة في بترا رايد", "Auto Ride will scan for matching orders in Petra Ride"),
-                                color = Color(0xFFB8B8B8),
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4b. Blocked Locations — prevents automatic acceptance for the listed locations.
-            // A blocked-location match overrides both accept and reject: the order is left for the
-            // user to decide manually. Supported locations persist in SharedPreferences and are
-            // readable as both Arabic and English location names.
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1A21)),
-                    border = BorderStroke(1.dp, Color(0xFF8B6E45).copy(alpha = 0.3f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = t("المواقع المحظورة", "Blocked Locations"),
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = t("أضف أماكن لا تريد قبولها تلقائيًا", "Add places you don't want to automatically accept."),
-                            color = Color(0xFFB8B8B8),
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Location text field + Add button
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = blockedLocationInput,
-                                onValueChange = { blockedLocationInput = it },
-                                placeholder = {
-                                    Text(
-                                        text = t("اسم الموقع", "Location name"),
-                                        color = Color(0xFF7A7A7A),
-                                        fontSize = 14.sp
-                                    )
-                                },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color(0xFF222229),
-                                    unfocusedContainerColor = Color(0xFF222229),
-                                    focusedBorderColor = Color(0xFF8B6E45),
-                                    unfocusedBorderColor = Color(0xFF4A4A54),
-                                    cursorColor = Color(0xFF8B6E45),
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White
-                                ),
-                                textStyle = TextStyle(fontSize = 14.sp)
-                            )
-                            Button(
-                                onClick = {
-                                    val raw = blockedLocationInput.trim()
-                                    if (raw.isEmpty()) return@Button
-                                    val current = blockedLocations.toMutableSet()
-                                    current.add(raw)
-                                    com.example.location.BlockedLocationPrefs.save(context, current)
-                                    blockedLocations = current.toSet()
-                                    blockedLocationInput = ""
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B6E45)),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)
-                            ) {
-                                Text(
-                                    text = t("إضافة", "Add"),
-                                    color = Color(0xFF17191A),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
-                        // Saved locations list
-                        if (blockedLocations.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = t("المحفوظة:", "Saved:"),
-                                    color = Color(0xFFB8B8B8),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            blockedLocations.forEach { loc ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 3.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFF222229))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = loc,
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            val current = blockedLocations.toMutableSet()
-                                            current.remove(loc)
-                                            com.example.location.BlockedLocationPrefs.save(context, current)
-                                            blockedLocations = current.toSet()
-                                        },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = t("إزالة", "Remove"),
-                                            tint = Color(0xFFB8B8B8),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5. Card 2: Order Acceptance Conditions (with centered title/text and Edit Conditions button)
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF141419)),
-                    border = BorderStroke(1.dp, Color(0xFF8B6E45).copy(alpha = 0.3f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = t("شروط قبول الطلب", "Order Acceptance Conditions"),
-                            color = Color(0xFF8B6E45),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        val currSym = CurrencyHelper.getCurrencySymbol(context, appLanguage == "ar")
-                        val priceLabel = if (!isPriceEnabled) {
-                            t("السعر: غير مفعل", "Price: Disabled")
-                        } else run {
-                            val comparison = if (isPriceGreater) t("أكبر من أو يساوي", "Greater than or equal to") else t("أقل من أو يساوي", "Less than or equal to")
-                            if (isPriceSet) {
-                                val formattedPrice = "\u200E" + String.format(java.util.Locale.ENGLISH, "%.2f", priceCondition) + "\u200E"
-                                t("السعر: $comparison $formattedPrice $currSym", "Price: $comparison $formattedPrice $currSym")
-                            } else {
-                                t("السعر: $comparison $currSym", "Price: $comparison $currSym")
-                            }
-                        }
-                        Text(
-                            text = priceLabel,
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        val timeLabel = if (isTimeSet) {
-                            val formattedTime = "\u200E" + String.format(java.util.Locale.ENGLISH, "%d", timeCondition) + "\u200E"
-                            t("الوقت: أقل من أو يساوي $formattedTime دقيقة", "Time: Less than or equal to $formattedTime mins")
-                        } else {
-                            t("الوقت: أقل من أو يساوي دقيقة", "Time: Less than or equal to mins")
-                        }
-                        Text(
-                            text = timeLabel,
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
-                        Button(
-                            onClick = { showConditionsDialog = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B6E45)),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(vertical = 12.dp)
-                        ) {
-                            Text(
-                                text = t("تعديل الشروط", "Edit Conditions"),
-                                color = Color.White,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 6. Reject Non-Matching Orders Checkbox Row centered horizontally
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            val newValue = !rejectWithX
-                            rejectWithX = newValue
-                            prefs.edit().putBoolean("reject_order_with_x", newValue).apply()
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = t("إلغاء الطلبات غير المطابقة", "Reject Non-Matching Orders"),
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (rejectWithX) t("مفعل", "Enabled") else t("غير مفعل", "Disabled"),
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Checkbox(
-                        checked = rejectWithX,
-                        onCheckedChange = null,
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = Color(0xFF8B6E45),
-                            uncheckedColor = Color.LightGray,
-                            checkmarkColor = Color(0xFF17191A)
-                        )
-                    )
-                }
-            }
-
-        }
 
         // 8a. Native-looking custom permission dialogs (shown sequentially)
         if (showBatteryNativeDialog) {
@@ -2223,531 +1562,6 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
             )
         }
 
-        // 8. Permissions settings Dialog Popup (legacy layout retained but no longer rendered)
-        if (false && showPermissionsDialog) {
-            Dialog(onDismissRequest = { showPermissionsDialog = false }) {
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E24)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .wrapContentHeight()
-                        .padding(16.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp)
-                            .navigationBarsPadding()
-                            .imePadding(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        // Header of Settings
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = { showPermissionsDialog = false }) {
-                                Icon(imageVector = Icons.Default.Close, contentDescription = t("اغلاق", "Close"), tint = Color.White)
-                            }
-                            Text(
-                                text = t("⚙️ إعدادات الصلاحيات", "⚙️ Permissions Settings"),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
-
-                        // Accessibility & Overlay Permissions checks
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF141419)),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = t("📋 الصلاحيات المطلوبة للتشغيل", "📋 Required Permissions"),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    textAlign = textEnd,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                PermissionRow(
-                                    title = t("الظهور فوق التطبيقات", "Display Over Apps"),
-                                    subtitle = t("مطلوب لعرض لوحة النقر العائمة", "Required for drawing overlays"),
-                                    isGranted = isOverlayEnabled,
-                                    appLanguage = appLanguage,
-                                    onRequest = {
-                                        val intent = Intent(
-                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            Uri.parse("package:${context.packageName}")
-                                        )
-                                        context.startActivity(intent)
-                                    }
-                                )
-                                HorizontalDivider(color = Color(0xFF2E2E38))
-                                PermissionRow(
-                                    title = t("إمكانية الوصول", "Accessibility Service"),
-                                    subtitle = t("مطلوب لتنفيذ النقرات التلقائية", "Required to auto-click accept buttons"),
-                                    isGranted = isAccessibilityEnabled,
-                                    appLanguage = appLanguage,
-                                    onRequest = {
-                                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                        context.startActivity(intent)
-                                    }
-                                )
-                                HorizontalDivider(color = Color(0xFF2E2E38))
-                                PermissionRow(
-                                    title = t("إعدادات البطارية", "Battery Settings"),
-                                    subtitle = t("إيقاف تحسين البطارية لضمان استمرارية العمل في الخلفية", "Disable optimization to run seamlessly in the background"),
-                                    isGranted = isBatteryIgnoring,
-                                    appLanguage = appLanguage,
-                                    onRequest = {
-                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                                data = Uri.parse("package:${context.packageName}")
-                                            }
-                                            try {
-                                                context.startActivity(intent)
-                                            } catch (e: Exception) {
-                                                val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                                try {
-                                                    context.startActivity(fallbackIntent)
-                                                } catch (ex: Exception) {
-                                                    // Ignore
-                                                }
-                                            }
-                                        } else {
-                                            val intent = Intent(Settings.ACTION_SETTINGS)
-                                            try {
-                                                context.startActivity(intent)
-                                            } catch (e: Exception) {
-                                                // Ignore
-                                            }
-                                        }
-                                    }
-                                )
-                                HorizontalDivider(color = Color(0xFF2E2E38))
-                                PermissionRow(
-                                    title = t("إشعارات التطبيق", "App Notifications"),
-                                    subtitle = t("السماح بالتنبيهات الصوتية لاستقبال الطلبات الجديدة", "Allow alerts for new orders"),
-                                    isGranted = areNotificationsEnabled,
-                                    appLanguage = appLanguage,
-                                    onRequest = {
-                                        val intent = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                            }
-                                        } else {
-                                            Intent("android.settings.APP_NOTIFICATION_SETTINGS").apply {
-                                                putExtra("app_package", context.packageName)
-                                                putExtra("app_uid", context.applicationInfo.uid)
-                                            }
-                                        }
-                                        try {
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            val appDetailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                                data = Uri.parse("package:${context.packageName}")
-                                            }
-                                            try {
-                                                context.startActivity(appDetailsIntent)
-                                            } catch (ex: Exception) {
-                                                try {
-                                                    context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                                                } catch (anyEx: Exception) {
-                                                    // Ignore
-                                                }
-                                            }
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 8b. Full Screen User Profile & Subscription Page
-        if (false && showFullUserProfileScreen) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF121314))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { /* Consume background clicks to prevent pass-through */ }
-                        .padding(24.dp)
-                ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        horizontalAlignment = Alignment.Start
-                    ) {
-                        // Header Row with Centered Title "Profile"
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                IconButton(
-                                    onClick = { showFullUserProfileScreen = false },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .background(Color(0xFF1E1F22), RoundedCornerShape(12.dp))
-                                        .align(Alignment.CenterStart)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowBack,
-                                        contentDescription = t("رجوع", "Back"),
-                                        tint = Color.White
-                                    )
-                                }
-                                Text(
-                                    text = t("الملف الشخصي", "Profile"),
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-
-                        // Card 1: Account Login Info & Phone Number
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1F22)),
-                                shape = RoundedCornerShape(20.dp),
-                                border = BorderStroke(1.dp, Color(0xFF26272B))
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    horizontalAlignment = Alignment.Start
-                                ) {
-                                    Text(
-                                        text = t("🔑 معلومات الحساب", "🔑 Account Information"),
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF4DD0E1),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        textAlign = TextAlign.Start
-                                    )
-
-                                    Text(
-                                        text = t(
-                                            "الرقم التعريفي للحساب: ${profileAccountId.ifBlank { "—" }}",
-                                            "Account ID: ${profileAccountId.ifBlank { "—" }}"
-                                        ),
-                                        color = Color.White.copy(alpha = 0.9f),
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        textAlign = TextAlign.Start
-                                    )
-
-                                    HorizontalDivider(color = Color(0xFF26272B), thickness = 1.dp)
-
-                                    val phoneDisplay = com.example.service.DeviceSessionPrefs.get(context).getString("user_phone", "") ?: ""
-                                    val finalPhoneDisplay = if (phoneDisplay.isBlank() || (phoneDisplay.length <= 4 && phoneDisplay.startsWith("+"))) {
-                                        "+966000"
-                                    } else {
-                                        phoneDisplay
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.Start,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = t("رقم الهاتف الموثق", "Verified Phone Number"),
-                                            color = Color(0xFF9E9E9E),
-                                            fontSize = 14.sp,
-                                            textAlign = TextAlign.Start,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Text(
-                                            text = finalPhoneDisplay,
-                                            style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
-                                            color = Color.White,
-                                            fontSize = 22.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            textAlign = TextAlign.Start,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-
-                                    HorizontalDivider(color = Color(0xFF26272B), thickness = 1.dp)
-
-                                    val fbEmail = FirebaseManager.firebaseAuth?.currentUser?.email ?: ""
-                                    val emailDisplay = com.example.service.DeviceSessionPrefs.get(context).getString("user_email", "") ?: ""
-                                    val finalEmailDisplay = when {
-                                        fbEmail.isNotBlank() -> fbEmail
-                                        emailDisplay.isNotBlank() -> emailDisplay
-                                        else -> "email@gmail.com"
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.Start,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = t("البريد الإلكتروني الموثق", "Verified Email Address"),
-                                            color = Color(0xFF9E9E9E),
-                                            fontSize = 14.sp,
-                                            textAlign = TextAlign.Start,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        Text(
-                                            text = finalEmailDisplay,
-                                            style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
-                                            color = Color.White,
-                                            fontSize = 22.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            textAlign = TextAlign.Start,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                }
-                            }
-                        }
-
-                        // Join WhatsApp Group Button
-                        item {
-                            Button(
-                                onClick = {
-                                    try {
-                                        val url = "https://chat.whatsapp.com/D1lKKHZyGtq5Wpu0EORDMw?s=cl&p=a&mlu=0&ilr=0"
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                        context.startActivity(intent)
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, t("لا يمكن فتح الرابط تلقائياً", "Cannot open link automatically"), Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF358575)),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Send,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = t("انضم لمجموعة الواتساب", "Join WhatsApp Group"),
-                                        color = Color.White,
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-
-                        // Support WhatsApp Button
-                        item {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = {
-                                    try {
-                                        val url = "https://wa.me/962795998525"
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                        context.startActivity(intent)
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, t("لا يمكن فتح الرابط تلقائياً", "Cannot open link automatically"), Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Person,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = t("الدعم الفني (واتساب)", "Support (WhatsApp)"),
-                                        color = Color.White,
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-
-                        // Card 2: Auto Ride Subscription & Plan Selection
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1F22)),
-                                border = BorderStroke(1.dp, Color(0xFF8B6E45).copy(alpha = 0.8f))
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    horizontalAlignment = Alignment.Start,
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .background(
-                                                        if (isSubscribed) Color(0xFF1B3D1B) else Color(0xFF3E1F1F),
-                                                        RoundedCornerShape(8.dp)
-                                                    )
-                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                                            ) {
-                                                Text(
-                                                    text = when (subscriptionState.status) {
-                                                        SubscriptionStatus.ACTIVE -> t("نشط", "Active")
-                                                        SubscriptionStatus.EXPIRED -> t("منتهي", "Expired")
-                                                        else -> t("بحاجة للتحقق", "Verification needed")
-                                                    },
-                                                    color = if (isSubscribed) Color(0xFF4CAF50) else Color(0xFFF44336),
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-
-                                            Text(
-                                                text = t("👑 اشتراك أوتو رايد", "👑 Auto Ride Subscription"),
-                                                color = Color.White,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-
-                                        Icon(
-                                            imageVector = Icons.Default.Star,
-                                            contentDescription = null,
-                                            tint = Color(0xFFE5A823),
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-
-                                    val formattedExpiry = when (subscriptionState.status) {
-                                        SubscriptionStatus.ACTIVE -> formatRelativeRemainingTime(subscriptionExpiresAtMs, appLanguage)
-                                        SubscriptionStatus.EXPIRED -> t("منتهي", "Expired")
-                                        else -> t("غير متحقق", "Unverified")
-                                    }
-
-                                    Text(
-                                        text = t("نهاية الاشتراك : $formattedExpiry", "Subscription End : $formattedExpiry"),
-                                        color = Color.White,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        textAlign = TextAlign.Start,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-
-                                    Button(
-                                        onClick = { showSubscriptionPlansDialog = true },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B6E45)),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Text(
-                                            text = t("إعادة الاشتراك", "Resubscription"),
-                                            color = Color.White,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Log out Button
-                    item {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Button(
-                                onClick = {
-                                    showFullUserProfileScreen = false
-                                    // Logging out must stop automation and remove the floating
-                                    // bubble; the watchdog stays suppressed for LOGOUT.
-                                    val stopIntent = Intent(context, ProductShellAccessibilityService::class.java).apply {
-                                        action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
-                                    }
-                                    context.startService(stopIntent)
-                                    FirebaseManager.logout(context)
-                                    onLogout()
-                                    Toast.makeText(context, t("تم تسجيل الخروج بنجاح", "Logged out successfully"), Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF201212)),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, Color(0xFF5E2222))
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = null,
-                                        tint = Color(0xFFE57373),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = t("تسجيل الخروج", "Log out"),
-                                        color = Color(0xFFE57373),
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // Subscription near-expiry warning: shown as an in-app dialog at Dashboard/root
@@ -2760,26 +1574,13 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                 onDismissRequest = { showSubscriptionWarningDialog = false },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            showSubscriptionWarningDialog = false
-                            showSubscriptionPlansDialog = true
-                        },
+                        onClick = { showSubscriptionWarningDialog = false },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B6E45))
                     ) {
                         Text(
-                            text = t("تجديد الاشتراك", "Resubscribe"),
+                            text = t("إغلاق", "Close"),
                             color = Color.White,
                             fontWeight = FontWeight.Bold
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = { showSubscriptionWarningDialog = false }
-                    ) {
-                        Text(
-                            text = t("إغلاق", "Close"),
-                            color = Color.White
                         )
                     }
                 },
@@ -2804,8 +1605,8 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                     val remainingText = formatRelativeRemainingTime(subscriptionExpiresAtMs, appLanguage)
                     Text(
                         text = t(
-                            "انتبه! أوشك اشتراكك على الانتهاء. الوقت المتبقي هو: $remainingText. يرجى تجديد اشتراكك الآن لتجنب أي انقطاع في استقبال الطلبات الذكية.",
-                            "Attention! Your subscription is almost over. Remaining time is: $remainingText. Please resubscribe now to avoid any interruption in receiving smart orders."
+                            "انتبه! أوشك اشتراكك على الانتهاء. الوقت المتبقي هو: $remainingText.",
+                            "Attention! Your subscription is almost over. Remaining time is: $remainingText."
                         ),
                         color = Color.White,
                         fontSize = 14.sp
@@ -2817,317 +1618,7 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
         }
     }
 
-    // Subscription renewal is CliQ-only in the core rebuild. The dialog is purely a payment
-    // handoff: it never grants entitlement locally. Firestore remains the authority after the
-    // transfer proof is reviewed and the subscription expiry is updated by the admin/server.
-    if (showSubscriptionPlansDialog) {
-        val dialogLayoutDirection =
-            if (appLanguage == "ar") androidx.compose.ui.unit.LayoutDirection.Rtl
-            else androidx.compose.ui.unit.LayoutDirection.Ltr
 
-        Dialog(
-            onDismissRequest = { showSubscriptionPlansDialog = false },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            CompositionLocalProvider(LocalLayoutDirection provides dialogLayoutDirection) {
-                Card(
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF141419)),
-                    border = BorderStroke(1.dp, Color(0xFFE5A823).copy(alpha = 0.3f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 24.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Star,
-                            contentDescription = null,
-                            tint = Color(0xFFE5A823),
-                            modifier = Modifier.size(48.dp)
-                        )
-
-                        Text(
-                            text = t("تجديد الاشتراك", "Resubscribe"),
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-
-                        HorizontalDivider(color = Color(0xFF2E2E38), thickness = 1.dp)
-
-                        Text(
-                            text = t("شهر واحد", "One Month"),
-                            color = Color(0xFFE5A823),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Text(
-                            text = localizedStringRes(
-                                context,
-                                appLanguage,
-                                R.string.cliq_subscription_value
-                            ),
-                            color = Color(0xFF4DD0E1),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Text(
-                            text = t(
-                                "الدفع متاح عبر CliQ. بعد التحويل أرسل صورة إثبات الدفع عبر واتساب ليتم تفعيل الاشتراك.",
-                                "Payment is available through CliQ. After transferring, send the payment screenshot through WhatsApp for subscription activation."
-                            ),
-                            color = Color(0xFFB7B7C2),
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
-
-                        Button(
-                            onClick = {
-                                showSubscriptionPlansDialog = false
-                                showCliqDetailsDialog = true
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A7A4C)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text(
-                                text = "CliQ",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Button(
-                            onClick = { showSubscriptionPlansDialog = false },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C2E30)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text(
-                                text = t("إغلاق", "Close"),
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // --- CliQ Details Dialog ---
-    // This dialog only shows transfer instructions. It NEVER activates a
-    // subscription, modifies expiry, or writes any entitlement.
-    if (showCliqDetailsDialog) {
-        val cliqLayoutDirection = if (appLanguage == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
-
-        Dialog(
-            onDismissRequest = { showCliqDetailsDialog = false },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            CompositionLocalProvider(LocalLayoutDirection provides cliqLayoutDirection) {
-                val cliqMaxHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.85f).dp
-                val cliqScrollState = rememberScrollState()
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = cliqMaxHeight)
-                        .padding(horizontal = 24.dp, vertical = 24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Card(
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF141419)),
-                        border = BorderStroke(1.dp, Color(0xFF1A7A4C)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f, fill = false)
-                                    .verticalScroll(cliqScrollState)
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_dialog_title),
-                                    color = Color.White,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
-
-                                HorizontalDivider(color = Color(0xFF2E2E38), thickness = 1.dp)
-
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_subscription_value_label),
-                                    color = Color(0xFF9E9E9E),
-                                    fontSize = 14.sp,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_subscription_value),
-                                    color = Color(0xFFE5A823),
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
-
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_transfer_instruction),
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_id),
-                                    color = Color(0xFF4DD0E1),
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
-                                    textAlign = TextAlign.Center
-                                )
-
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_name_label),
-                                    color = Color(0xFF9E9E9E),
-                                    fontSize = 14.sp,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_name),
-                                    color = Color.White,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
-                                HorizontalDivider(color = Color(0xFF2E2E38), thickness = 1.dp)
-
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_whatsapp_instruction),
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_free_keyword_instruction),
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_free_keyword),
-                                    color = Color(0xFFE5A823),
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_free_days_note),
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    textAlign = TextAlign.Start,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
-                                Text(
-                                    text = localizedStringRes(context, appLanguage, R.string.cliq_blessing),
-                                    color = Color(0xFF1A7A4C),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-
-                            HorizontalDivider(color = Color(0xFF2E2E38), thickness = 1.dp)
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                // WhatsApp button: opens support chat ONLY.
-                                // It must NEVER activate subscription / modify expiry / write entitlement.
-                                Button(
-                                    onClick = {
-                                        try {
-                                            val url = "https://wa.me/962795998525"
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            Toast.makeText(context, localizedStringRes(context, appLanguage, R.string.cliq_link_error), Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366)),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                ) {
-                                    Text(
-                                        text = localizedStringRes(context, appLanguage, R.string.cliq_send_whatsapp),
-                                        color = Color.Black,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-
-                                // Close button
-                                Button(
-                                    onClick = { showCliqDetailsDialog = false },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C2E30)),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                ) {
-                                    Text(
-                                        text = localizedStringRes(context, appLanguage, R.string.cliq_close),
-                                        color = Color.White,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     // Legacy generic click-profile dialogs were removed in the core rebuild. Scanner conditions
     // remain in the dedicated Order Conditions dialog below.
@@ -3136,12 +1627,103 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
     if (showConditionsDialog) {
         val currentDinar = priceCondition.toInt()
         val currentQuroosh = Math.round((priceCondition - currentDinar) * 100).toInt()
-        var tempDinar by remember { mutableStateOf(if (isPriceSet) currentDinar.toString() else "") }
-        var tempQuroosh by remember { mutableStateOf(if (isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", currentQuroosh) else "") }
-        var tempTime by remember { mutableStateOf(if (isTimeSet) timeCondition.toString() else "") }
 
-        var tempPriceEnabled by remember { mutableStateOf(isPriceEnabled) }
-        var tempPriceGreater by remember { mutableStateOf(isPriceGreater) }
+        var tempSeparateEnabled by remember { mutableStateOf(isSeparateConditionsEnabled) }
+        var selectedProviderTab by remember { mutableStateOf(com.example.automation.Provider.JEENY) }
+
+        // 1. Unified state
+        var unifiedDinar by remember { mutableStateOf(if (isPriceSet) currentDinar.toString() else "") }
+        var unifiedQuroosh by remember { mutableStateOf(if (isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", currentQuroosh) else "") }
+        var unifiedTime by remember { mutableStateOf(if (isTimeSet) timeCondition.toString() else "") }
+        var unifiedPriceEnabled by remember { mutableStateOf(isPriceEnabled) }
+        var unifiedPriceGreater by remember { mutableStateOf(isPriceGreater) }
+
+        // 2. Jeeny state
+        val jeenyDraft = remember { com.example.settings.OrderConditionsPrefs.readDraft(prefs, com.example.settings.OrderConditionsPrefs.PREFIX_JEENY) }
+        val jeenyDinarVal = jeenyDraft.priceFloat.toInt()
+        val jeenyQurooshVal = Math.round((jeenyDraft.priceFloat - jeenyDinarVal) * 100).toInt()
+        var jeenyDinar by remember { mutableStateOf(if (jeenyDraft.isPriceSet) jeenyDinarVal.toString() else "") }
+        var jeenyQuroosh by remember { mutableStateOf(if (jeenyDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", jeenyQurooshVal) else "") }
+        var jeenyTime by remember { mutableStateOf(if (jeenyDraft.isTimeSet) jeenyDraft.timeMinutes.toString() else "") }
+        var jeenyPriceEnabled by remember { mutableStateOf(jeenyDraft.isPriceEnabled) }
+        var jeenyPriceGreater by remember { mutableStateOf(jeenyDraft.isPriceGreater) }
+
+        // 3. Petra state
+        val petraDraft = remember { com.example.settings.OrderConditionsPrefs.readDraft(prefs, com.example.settings.OrderConditionsPrefs.PREFIX_PETRA) }
+        val petraDinarVal = petraDraft.priceFloat.toInt()
+        val petraQurooshVal = Math.round((petraDraft.priceFloat - petraDinarVal) * 100).toInt()
+        var petraDinar by remember { mutableStateOf(if (petraDraft.isPriceSet) petraDinarVal.toString() else "") }
+        var petraQuroosh by remember { mutableStateOf(if (petraDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", petraQurooshVal) else "") }
+        var petraTime by remember { mutableStateOf(if (petraDraft.isTimeSet) petraDraft.timeMinutes.toString() else "") }
+        var petraPriceEnabled by remember { mutableStateOf(petraDraft.isPriceEnabled) }
+        var petraPriceGreater by remember { mutableStateOf(petraDraft.isPriceGreater) }
+
+        // Active value bindings based on mode and tab
+        val activePriceEnabled = when {
+            !tempSeparateEnabled -> unifiedPriceEnabled
+            selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyPriceEnabled
+            else -> petraPriceEnabled
+        }
+        val onPriceEnabledChange: (Boolean) -> Unit = { v ->
+            when {
+                !tempSeparateEnabled -> unifiedPriceEnabled = v
+                selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyPriceEnabled = v
+                else -> petraPriceEnabled = v
+            }
+        }
+
+        val activePriceGreater = when {
+            !tempSeparateEnabled -> unifiedPriceGreater
+            selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyPriceGreater
+            else -> petraPriceGreater
+        }
+        val onPriceGreaterChange: (Boolean) -> Unit = { v ->
+            when {
+                !tempSeparateEnabled -> unifiedPriceGreater = v
+                selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyPriceGreater = v
+                else -> petraPriceGreater = v
+            }
+        }
+
+        val activeDinar = when {
+            !tempSeparateEnabled -> unifiedDinar
+            selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyDinar
+            else -> petraDinar
+        }
+        val onDinarChange: (String) -> Unit = { v ->
+            when {
+                !tempSeparateEnabled -> unifiedDinar = v
+                selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyDinar = v
+                else -> petraDinar = v
+            }
+        }
+
+        val activeQuroosh = when {
+            !tempSeparateEnabled -> unifiedQuroosh
+            selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyQuroosh
+            else -> petraQuroosh
+        }
+        val onQurooshChange: (String) -> Unit = { v ->
+            when {
+                !tempSeparateEnabled -> unifiedQuroosh = v
+                selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyQuroosh = v
+                else -> petraQuroosh = v
+            }
+        }
+
+        val activeTime = when {
+            !tempSeparateEnabled -> unifiedTime
+            selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyTime
+            else -> petraTime
+        }
+        val onTimeChange: (String) -> Unit = { v ->
+            when {
+                !tempSeparateEnabled -> unifiedTime = v
+                selectedProviderTab == com.example.automation.Provider.JEENY -> jeenyTime = v
+                else -> petraTime = v
+            }
+        }
+
         val conditionsScrollState = rememberScrollState()
         val dialogMaxWidth = dimensionResource(R.dimen.dialog_max_width)
         val dialogMargin = dimensionResource(R.dimen.dialog_horizontal_margin)
@@ -3150,21 +1732,39 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
             onDismissRequest = { showConditionsDialog = false },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize().padding(dialogMargin), contentAlignment = Alignment.Center) {
+            val navBarResId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            val density = context.resources.displayMetrics.density
+            val systemNavBarHeightDp = if (navBarResId > 0 && density > 0f) {
+                (context.resources.getDimensionPixelSize(navBarResId) / density).dp
+            } else 48.dp
+            val safeBottomPadding = maxOf(systemNavBarHeightDp, 56.dp) + 28.dp
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = dialogMargin,
+                        end = dialogMargin,
+                        top = 24.dp,
+                        bottom = safeBottomPadding
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
                 Card(
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2C30)),
-                    modifier = Modifier.fillMaxWidth().widthIn(max = dialogMaxWidth).heightIn(max = maxHeight)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = dialogMaxWidth)
+                        .heightIn(max = maxHeight)
                 ) {
                   Box {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .verticalScroll(conditionsScrollState)
-                            .padding(horizontal = 20.dp, vertical = 16.dp)
-                            .navigationBarsPadding()
-                            .imePadding(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                     // Dialog title. X is identical to Cancel and discards the draft.
@@ -3181,6 +1781,137 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                             modifier = Modifier.align(Alignment.CenterEnd)
                         ) {
                             Icon(Icons.Default.Close, t("إغلاق", "Close"), tint = Color.White)
+                        }
+                    }
+
+                    // 0. Separate Conditions Switch Card
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1F22)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { tempSeparateEnabled = !tempSeparateEnabled }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .background(Color(0xFF26272B), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = null,
+                                        tint = if (tempSeparateEnabled) Color(0xFFD4AF37) else Color.Gray,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = t("شروط مخصصة لكل شركة", "Separate conditions per company"),
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Switch(
+                                checked = tempSeparateEnabled,
+                                onCheckedChange = { tempSeparateEnabled = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color(0xFFD4AF37),
+                                    checkedTrackColor = Color(0xFF8B6E45).copy(alpha = 0.5f),
+                                    uncheckedThumbColor = Color.LightGray,
+                                    uncheckedTrackColor = Color(0xFF2C2D33)
+                                )
+                            )
+                        }
+                    }
+
+                    // 0b. Company Tabs (Only when Separate Conditions is ON)
+                    if (tempSeparateEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val jeenySelected = selectedProviderTab == com.example.automation.Provider.JEENY
+                            val petraSelected = selectedProviderTab == com.example.automation.Provider.PETRA
+
+                            // Jeeny Tab
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (jeenySelected) Color(0xFF8B6E45).copy(alpha = 0.25f) else Color(0xFF1E1F22)
+                                ),
+                                border = if (jeenySelected) BorderStroke(1.5.dp, Color(0xFFD4AF37)) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { selectedProviderTab = com.example.automation.Provider.JEENY }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(if (jeenySelected) Color(0xFFD4AF37) else Color.Gray, CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Jeeny • جيني",
+                                        color = if (jeenySelected) Color(0xFFD4AF37) else Color.White,
+                                        fontWeight = if (jeenySelected) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+
+                            // Petra Tab
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (petraSelected) Color(0xFF8B6E45).copy(alpha = 0.25f) else Color(0xFF1E1F22)
+                                ),
+                                border = if (petraSelected) BorderStroke(1.5.dp, Color(0xFFD4AF37)) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { selectedProviderTab = com.example.automation.Provider.PETRA }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(if (petraSelected) Color(0xFFD4AF37) else Color.Gray, CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Petra • بترا",
+                                        color = if (petraSelected) Color(0xFFD4AF37) else Color.White,
+                                        fontWeight = if (petraSelected) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -3206,8 +1937,8 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                     horizontalArrangement = Arrangement.Start
                                 ) {
                                     Checkbox(
-                                        checked = tempPriceEnabled,
-                                        onCheckedChange = { tempPriceEnabled = it },
+                                        checked = activePriceEnabled,
+                                        onCheckedChange = { onPriceEnabledChange(it) },
                                         colors = CheckboxDefaults.colors(
                                             checkedColor = Color(0xFF10B981),
                                             uncheckedColor = Color.LightGray,
@@ -3217,7 +1948,13 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(t("تفعيل", "Enable"), color = Color.White, fontSize = 14.sp)
                                 }
-                                Text(t("شرط السعر", "Price Condition"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                val priceCardTitle = if (tempSeparateEnabled) {
+                                    val compName = if (selectedProviderTab == com.example.automation.Provider.JEENY) "Jeeny" else "Petra Ride"
+                                    "${t("شرط السعر", "Price Condition")} • $compName"
+                                } else {
+                                    t("شرط السعر", "Price Condition")
+                                }
+                                Text(priceCardTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
 
                             // Price Inputs (Dinar & Quroosh with dot in between, forced LTR to keep Dinar on Left and Piastres on Right)
@@ -3233,10 +1970,10 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                         modifier = Modifier.width(60.dp)
                                     ) {
                                         BasicTextField(
-                                            value = tempDinar,
+                                            value = activeDinar,
                                             onValueChange = {
                                                 val en = CurrencyHelper.toEnglishDigits(it)
-                                                if (en.length <= 3 && en.all { c -> c.isDigit() }) tempDinar = en
+                                                if (en.length <= 3 && en.all { c -> c.isDigit() }) onDinarChange(en)
                                             },
                                             textStyle = TextStyle(
                                                 color = Color.White,
@@ -3281,10 +2018,10 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                         modifier = Modifier.width(60.dp)
                                     ) {
                                         BasicTextField(
-                                            value = tempQuroosh,
+                                            value = activeQuroosh,
                                             onValueChange = {
                                                 val en = CurrencyHelper.toEnglishDigits(it)
-                                                if (en.length <= 2 && en.all { c -> c.isDigit() }) tempQuroosh = en
+                                                if (en.length <= 2 && en.all { c -> c.isDigit() }) onQurooshChange(en)
                                             },
                                             textStyle = TextStyle(
                                                 color = Color.White,
@@ -3317,13 +2054,6 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                 }
                             }
 
-                            Text(
-                                text = t("طريقة مقارنة السعر", "Price Comparison Method"),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
 
                             // Price and ETA reuse the exact same comparison-choice component.
                             Row(
@@ -3332,14 +2062,14 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                             ) {
                                 ComparisonChoiceButton(
                                     label = t("أقل أو يساوي", "Less or Equal"),
-                                    selected = !tempPriceGreater,
-                                    onClick = { tempPriceGreater = false },
+                                    selected = !activePriceGreater,
+                                    onClick = { onPriceGreaterChange(false) },
                                     modifier = Modifier.weight(1f),
                                 )
                                 ComparisonChoiceButton(
                                     label = t("أكبر أو يساوي", "Greater or Equal"),
-                                    selected = tempPriceGreater,
-                                    onClick = { tempPriceGreater = true },
+                                    selected = activePriceGreater,
+                                    onClick = { onPriceGreaterChange(true) },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -3357,8 +2087,14 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            val timeCardTitle = if (tempSeparateEnabled) {
+                                val compName = if (selectedProviderTab == com.example.automation.Provider.JEENY) "Jeeny" else "Petra Ride"
+                                "${t("الوقت المقدر للوصول", "ETA Condition")} • $compName"
+                            } else {
+                                t("الوقت المقدر للوصول • دائماً مفعّل", "ETA Condition • Always active")
+                            }
                             Text(
-                                t("الوقت المقدر للوصول • دائماً مفعّل", "ETA Condition • Always active"),
+                                timeCardTitle,
                                 color = Color.White,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
@@ -3370,12 +2106,12 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.width(100.dp)
                             ) {
-                                        BasicTextField(
-                                            value = tempTime,
-                                            onValueChange = {
-                                                val en = CurrencyHelper.toEnglishDigits(it)
-                                                if (en.length <= 3 && en.all { c -> c.isDigit() }) tempTime = en
-                                            },
+                                BasicTextField(
+                                    value = activeTime,
+                                    onValueChange = {
+                                        val en = CurrencyHelper.toEnglishDigits(it)
+                                        if (en.length <= 3 && en.all { c -> c.isDigit() }) onTimeChange(en)
+                                    },
                                     textStyle = TextStyle(
                                         color = Color.White,
                                         fontSize = 24.sp,
@@ -3421,53 +2157,104 @@ Toast.makeText(context, t("تم تشغيل التطبيق بنجاح", "App star
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TextButton(
+                            Button(
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFFFB72B),
+                                    contentColor = Color(0xFF17191A)
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                                 onClick = {
-                                    val hasPriceInput = tempDinar.isNotEmpty() || tempQuroosh.isNotEmpty()
-                                    val hasTimeInput = tempTime.isNotEmpty()
-
-                                    val defaultDinar = priceCondition.toInt()
-                                    val defaultQuroosh = Math.round((priceCondition - defaultDinar) * 100).toInt()
-
-                                    val parsedDinar = if (hasPriceInput) (tempDinar.toIntOrNull() ?: 0) else defaultDinar
-                                    val parsedQuroosh = if (hasPriceInput) (tempQuroosh.toIntOrNull() ?: 0) else defaultQuroosh
-                                    val parsedPrice = parsedDinar + (parsedQuroosh / 100f)
-                                    val parsedTime = if (hasTimeInput) (tempTime.toIntOrNull() ?: 0) else timeCondition
-
-                                    if (hasPriceInput) {
-                                        priceCondition = parsedPrice
-                                        isPriceSet = true
-                                    } else {
-                                        isPriceSet = false
+                                    fun parsePrice(dinarStr: String, qurooshStr: String, fallbackPrice: Float): Pair<Float, Boolean> {
+                                        val hasInput = dinarStr.isNotEmpty() || qurooshStr.isNotEmpty()
+                                        if (!hasInput) return Pair(fallbackPrice, false)
+                                        val d = dinarStr.toIntOrNull() ?: 0
+                                        val q = qurooshStr.toIntOrNull() ?: 0
+                                        return Pair(d + (q / 100f), true)
                                     }
 
-                                    if (hasTimeInput) {
-                                        timeCondition = parsedTime
-                                        isTimeSet = true
-                                    } else {
-                                        isTimeSet = false
+                                    fun parseTime(timeStr: String, fallbackTime: Int): Pair<Int, Boolean> {
+                                        val hasInput = timeStr.isNotEmpty()
+                                        if (!hasInput) return Pair(fallbackTime, false)
+                                        return Pair(timeStr.toIntOrNull() ?: fallbackTime, true)
                                     }
 
-                                    isPriceEnabled = tempPriceEnabled
-                                    isPriceGreater = tempPriceGreater
-                                    prefs.edit()
-                                        .putFloat("price_condition", priceCondition)
-                                        .putInt("time_condition", timeCondition)
-                                        .putBoolean("is_price_enabled", tempPriceEnabled)
-                                        .putBoolean("is_price_greater", isPriceGreater)
-                                        .putBoolean("is_price_set", isPriceSet)
-                                        .putBoolean("is_time_set", isTimeSet)
-                                        .apply()
+                                    val (parsedUnifiedPrice, hasUnifiedPrice) = parsePrice(unifiedDinar, unifiedQuroosh, priceCondition)
+                                    val (parsedUnifiedTime, hasUnifiedTime) = parseTime(unifiedTime, timeCondition)
+
+                                    val (parsedJeenyPrice, hasJeenyPrice) = parsePrice(jeenyDinar, jeenyQuroosh, jeenyDraft.priceFloat)
+                                    val (parsedJeenyTime, hasJeenyTime) = parseTime(jeenyTime, jeenyDraft.timeMinutes)
+
+                                    val (parsedPetraPrice, hasPetraPrice) = parsePrice(petraDinar, petraQuroosh, petraDraft.priceFloat)
+                                    val (parsedPetraTime, hasPetraTime) = parseTime(petraTime, petraDraft.timeMinutes)
+
+                                    val editor = prefs.edit()
+                                    editor.putBoolean(com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED, tempSeparateEnabled)
+
+                                    // Unified
+                                    editor.putFloat("price_condition", parsedUnifiedPrice)
+                                    editor.putInt("time_condition", parsedUnifiedTime)
+                                    editor.putBoolean("is_price_enabled", unifiedPriceEnabled)
+                                    editor.putBoolean("is_price_greater", unifiedPriceGreater)
+                                    editor.putBoolean("is_price_set", hasUnifiedPrice)
+                                    editor.putBoolean("is_time_set", hasUnifiedTime)
+
+                                    // Jeeny
+                                    com.example.settings.OrderConditionsPrefs.saveDraft(
+                                        editor,
+                                        com.example.settings.OrderConditionsPrefs.PREFIX_JEENY,
+                                        com.example.settings.ProviderConditionDraft(
+                                            priceFloat = parsedJeenyPrice,
+                                            isPriceSet = hasJeenyPrice,
+                                            isPriceEnabled = jeenyPriceEnabled,
+                                            isPriceGreater = jeenyPriceGreater,
+                                            timeMinutes = parsedJeenyTime,
+                                            isTimeSet = hasJeenyTime
+                                        )
+                                    )
+
+                                    // Petra
+                                    com.example.settings.OrderConditionsPrefs.saveDraft(
+                                        editor,
+                                        com.example.settings.OrderConditionsPrefs.PREFIX_PETRA,
+                                        com.example.settings.ProviderConditionDraft(
+                                            priceFloat = parsedPetraPrice,
+                                            isPriceSet = hasPetraPrice,
+                                            isPriceEnabled = petraPriceEnabled,
+                                            isPriceGreater = petraPriceGreater,
+                                            timeMinutes = parsedPetraTime,
+                                            isTimeSet = hasPetraTime
+                                        )
+                                    )
+
+                                    editor.apply()
+
+                                    // Update local state in MainActivity
+                                    isSeparateConditionsEnabled = tempSeparateEnabled
+                                    priceCondition = parsedUnifiedPrice
+                                    timeCondition = parsedUnifiedTime
+                                    isPriceEnabled = unifiedPriceEnabled
+                                    isPriceGreater = unifiedPriceGreater
+                                    isPriceSet = hasUnifiedPrice
+                                    isTimeSet = hasUnifiedTime
 
                                     showConditionsDialog = false
-                                    Toast.makeText(context, t("تم حفظ الشروط الجديدة بنجاح", "New conditions saved successfully"), Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, t("تم حفظ شروط الطلبات بنجاح", "Order conditions saved successfully"), Toast.LENGTH_SHORT).show()
                                 }
                             ) {
-                                Text(t("حفظ", "Save"), color = Color(0xFFFFB72B), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(t("حفظ", "Save"), fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
-                            Spacer(modifier = Modifier.width(32.dp))
-                            TextButton(onClick = { showConditionsDialog = false }) {
-                                Text(t("إلغاء", "Cancel"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Button(
+                                onClick = { showConditionsDialog = false },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF38393E),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
+                            ) {
+                                Text(t("إلغاء", "Cancel"), fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

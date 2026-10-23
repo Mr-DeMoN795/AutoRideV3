@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan to fix the subscription expired popup close button so that dismissing it opens the main dashboard directly without closing the application, while keeping automation disabled until renewal.",
+  "updatedAt":  "2026-10-22T20:16:48.188769993Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

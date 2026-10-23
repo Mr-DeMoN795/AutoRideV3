@@ -22,9 +22,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -196,7 +199,10 @@ fun AutoRideHomeScreen(
     onRejectToggle: () -> Unit,
     onNavigationToggle: () -> Unit,
     onOrderConditions: () -> Unit,
-    onBlockedLocations: () -> Unit
+    onBlockedLocations: () -> Unit,
+    batteryGranted: Boolean = true,
+    onBatteryFix: () -> Unit = {},
+    onBrandFix: () -> Unit = onBatteryFix
 ) {
     fun t(ar: String, en: String) = if (isArabic) ar else en
     val verticalMargin = dimensionResource(R.dimen.screen_vertical_margin)
@@ -279,6 +285,52 @@ fun AutoRideHomeScreen(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+            }
+        }
+
+        if (!batteryGranted) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onBatteryFix),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2C2415)),
+                    border = BorderStroke(1.dp, Gold),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.size(40.dp).background(Gold.copy(alpha = 0.2f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Warning, null, tint = Gold, modifier = Modifier.size(24.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = t("حماية التطبيق من الإغلاق في الخلفية", "Prevent Background Kill"),
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = t("اضغط هنا لإلغاء قيود توفير البطارية وضمان استمرار الخدمة.", "Tap to disable battery restrictions and keep AutoRide active."),
+                                color = Muted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onBatteryFix,
+                            colors = ButtonDefaults.buttonColors(containerColor = Gold),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(t("إصلاح", "Fix"), color = Color(0xFF1E1708), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
                     }
                 }
             }
@@ -569,19 +621,82 @@ fun AutoRideOptionsScreen(
     onOverlayFix: () -> Unit,
     onAccessibilityFix: () -> Unit,
     onBatteryFix: () -> Unit,
-    onNotificationsFix: () -> Unit
+    onNotificationsFix: () -> Unit,
+    onBrandFix: () -> Unit = onBatteryFix,
+    onCleanCache: () -> Unit = {}
 ) {
     fun t(ar: String, en: String) = if (isArabic) ar else en
     val verticalMargin = dimensionResource(R.dimen.screen_vertical_margin)
     val cardSpacing = dimensionResource(R.dimen.card_spacing)
+    var showCleanCacheDialog by remember { mutableStateOf(false) }
+
+    if (showCleanCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { showCleanCacheDialog = false },
+            containerColor = CardDark,
+            title = {
+                Text(
+                    text = t("مسح الذاكرة المؤقتة", "Clean Cache"),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = Gold
+                )
+            },
+            text = {
+                Text(
+                    text = t(
+                        "هل تريد مسح ملفات الذاكرة المؤقتة وإعادة تحديث اتصالات التطبيق؟ لن تفقد أي إعدادات أو شروط محفوظة.",
+                        "Do you want to clear temporary cache files and refresh app connections? Your saved settings and conditions will not be lost."
+                    ),
+                    color = Muted,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCleanCacheDialog = false
+                        onCleanCache()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Gold,
+                        contentColor = Color.Black
+                    ),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(t("تنظيف الآن", "Clean Now"), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanCacheDialog = false }) {
+                    Text(t("إلغاء", "Cancel"), color = Muted)
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
+
     ResponsiveContent {
         Column(Modifier.fillMaxSize().padding(vertical = verticalMargin).navigationBarsPadding().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(cardSpacing)) {
             ScreenHeader(t("الخيارات", "Options"), t("إعداد Auto Ride", "Configure Auto Ride"), onBack)
-            SectionCard(t("الصلاحيات", "Permissions"), t("مطلوبة لعمل Auto Ride بشكل صحيح", "Required for Auto Ride to work properly.")) {
+            SectionCard(t("الصلاحيات والحماية", "Permissions & Protection"), t("مطلوبة لعمل Auto Ride بشكل مستمر دون توقف", "Required for Auto Ride to work continuously without stopping.")) {
                 PermissionStatusRow(Icons.Default.Lock, t("الظهور فوق التطبيقات", "Display Over Apps"), overlayGranted, isArabic, onOverlayFix)
                 PermissionStatusRow(Icons.Default.Person, t("خدمة إمكانية الوصول", "Accessibility Service"), accessibilityGranted, isArabic, onAccessibilityFix)
-                PermissionStatusRow(Icons.Default.Lock, t("إعدادات البطارية", "Battery Settings"), batteryGranted, isArabic, onBatteryFix)
+                PermissionStatusRow(Icons.Default.Lock, t("إعدادات البطارية (بدون قيود)", "Battery Exemption (Unrestricted)"), batteryGranted, isArabic, onBatteryFix)
                 PermissionStatusRow(Icons.Default.Notifications, t("إشعارات التطبيق", "App Notifications"), notificationsGranted, isArabic, onNotificationsFix)
+                if (com.example.service.DeviceProtectionHelper.hasBrandSpecificOptimization()) {
+                    val brand = com.example.service.DeviceProtectionHelper.getDeviceBrand()
+                    val brandTitle = com.example.service.DeviceProtectionHelper.getBrandProtectionTitle(brand, isArabic)
+                    PermissionStatusRow(Icons.Default.Settings, brandTitle, batteryGranted, isArabic, onBrandFix)
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = CardRaised.copy(alpha = 0.6f)
+                )
+                CleanCacheActionRow(
+                    isArabic = isArabic,
+                    onCleanClick = { showCleanCacheDialog = true }
+                )
             }
             ServiceHealthCard(isArabic = isArabic, onAccessibilityFix = onAccessibilityFix, onBatteryFix = onBatteryFix)
             SettingsRow(Icons.Default.Settings, t("تحديث التطبيق", "App Update"), t("الإصدار $versionName", "Version $versionName"), null)
@@ -626,6 +741,65 @@ private fun PermissionStatusRow(
 }
 
 @Composable
+private fun CleanCacheActionRow(
+    isArabic: Boolean,
+    onCleanClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
+            .clickable(onClick = onCleanClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(CardRaised),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = null,
+                tint = Gold,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (isArabic) "مسح الذاكرة وتحديث الاتصال" else "Clean Cache & Refresh Connection",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White
+            )
+            Text(
+                text = if (isArabic) "تفريغ الكاش وإعادة مزامنة الخدمات" else "Clear cache & resync services",
+                style = MaterialTheme.typography.labelSmall,
+                color = Muted
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Button(
+            onClick = onCleanClick,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = CardRaised,
+                contentColor = Gold
+            ),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+        ) {
+            Text(
+                text = if (isArabic) "تنظيف" else "Clean",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsRow(icon: ImageVector, title: String, value: String, onClick: (() -> Unit)?) {
     val rowHeight = dimensionResource(R.dimen.settings_row_height)
     val cornerRadius = dimensionResource(R.dimen.card_corner_radius)
@@ -649,7 +823,7 @@ fun AutoRideProfileScreen(
     subscriptionStatus: SubscriptionStatus,
     subscriptionRemaining: String,
     onBack: () -> Unit,
-    onResubscribe: () -> Unit,
+    onResubscribe: () -> Unit = {},
     onJoinGroup: () -> Unit,
     onSupport: () -> Unit,
     onLogoutConfirmed: () -> Unit
@@ -689,9 +863,6 @@ fun AutoRideProfileScreen(
                             textAlign = if (isArabic) TextAlign.Start else TextAlign.Start,
                             modifier = Modifier.fillMaxWidth()
                         )
-                    }
-                    Button(onClick = onResubscribe, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(Gold)) {
-                        Text(t("إعادة الاشتراك", "Resubscription"), color = Ink, fontWeight = FontWeight.Bold)
                     }
                 }
             }

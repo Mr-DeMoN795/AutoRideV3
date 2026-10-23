@@ -35,4 +35,9 @@ object AllSupportedWaitingController {
     fun clear() {
         mutableState.value = AllSupportedWaitingState()
     }
+
+    @Synchronized
+    fun reset() {
+        clear()
+    }
 }

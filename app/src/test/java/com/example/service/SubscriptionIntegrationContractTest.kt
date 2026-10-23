@@ -34,9 +34,8 @@ class SubscriptionIntegrationContractTest {
         assertTrue(listener.contains("SubscriptionState.unverified()"))
     }
 
-    @Test fun `expired dialog and V2 stop control use central product policies`() {
+    @Test fun `V2 stop control and automation use central product policies`() {
         val main = source("MainActivity.kt")
-        assertTrue(main.contains("SubscriptionUiPolicy.shouldShowExpiredDialog(startupSubscriptionState)"))
         assertTrue(main.contains("SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)"))
         assertTrue(main.contains("Transient UNVERIFIED never stops a running protected"))
         assertTrue(main.contains("action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY"))
@@ -106,12 +105,10 @@ class SubscriptionIntegrationContractTest {
         assertFalse(startupRegion.contains("SubscriptionResiliencePolicy.canKeepRunning("))
     }
 
-    @Test fun `closing verified expired dialog does not unlock dashboard`() {
-        val dialog = source("MainActivity.kt")
-            .substringAfter("Trial / Subscription ended popups")
-            .substringBefore("While the verified-expired flow")
-        assertTrue(dialog.contains("finish()"))
-        assertFalse(dialog.substringAfter("dismissButton").contains("isStartupLoading = false"))
+    @Test fun `startup with expired subscription transitions directly to dashboard without blocking dialog`() {
+        val main = source("MainActivity.kt")
+        assertFalse(main.contains("انتهت فترة الاشتراك."))
+        assertFalse(main.contains("انتهت الفترة التجريبية المجانية"))
     }
 
     @Test fun `device trial bookkeeping cannot deactivate paid user`() {

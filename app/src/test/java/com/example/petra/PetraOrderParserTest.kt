@@ -80,9 +80,10 @@ class PetraOrderParserTest {
     }
 
     @Test
-    fun `JOD english without the Arabic JOD pair is not a Petra price`() {
-        assertNull(price("JOD 15"))
-        assertNull(price("15 JOD"))
+    fun `JOD english is supported as Petra price via CurrencyHelper`() {
+        assertEquals(15.0, price("JOD 15")!!, 0.0001)
+        assertEquals(15.0, price("15 JOD")!!, 0.0001)
+        assertEquals(2.50, price("2.50 JD")!!, 0.0001)
     }
 
     @Test
@@ -92,9 +93,9 @@ class PetraOrderParserTest {
     }
 
     @Test
-    fun `dinar word is not a Petra JOD-symbol price`() {
-        assertNull(price("36 دينار"))
-        assertNull(price("قيمة الاشتراك الشهري: 15.00 دينار فقط"))
+    fun `dinar word is supported as Petra price via CurrencyHelper`() {
+        assertEquals(36.0, price("36 دينار")!!, 0.0001)
+        assertEquals(15.0, price("قيمة الاشتراك الشهري: 15.00 دينار فقط")!!, 0.0001)
     }
 
     // --- Time + distance: decimal and separator support ------------------------

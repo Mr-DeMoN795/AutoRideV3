@@ -117,6 +117,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
         try {
             serviceInfo = serviceInfo?.apply {
+                eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                        AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                 notificationTimeout = 0L
             }
         } catch (_: Throwable) {}
@@ -155,14 +157,14 @@ class ProductShellAccessibilityService : AccessibilityService() {
             when (provider) {
                 TaxiProviderIdentity.JEENY -> {
                     if (settings.providerMode == ProviderMode.PETRA) return
-
-                    handleJeenyEventCycle(event, settings, nowMs)
+                    val jeenySettings = resolveProviderSettings(settings, Provider.JEENY)
+                    handleJeenyEventCycle(event, jeenySettings, nowMs)
                 }
 
                 TaxiProviderIdentity.PETRA -> {
                     if (settings.providerMode == ProviderMode.JEENY) return
-
-                    handlePetraEventCycle(event, settings, nowMs)
+                    val petraSettings = resolveProviderSettings(settings, Provider.PETRA)
+                    handlePetraEventCycle(event, petraSettings, nowMs)
                 }
             }
         } catch (t: Throwable) {
@@ -2058,6 +2060,44 @@ class ProductShellAccessibilityService : AccessibilityService() {
         )
     }
 
+    internal fun resolveProviderSettings(base: SettingsSnapshot, provider: Provider): SettingsSnapshot {
+        if (!automationPrefs.getBoolean(com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED, false)) {
+            return base
+        }
+        val prefix = when (provider) {
+            Provider.JEENY -> com.example.settings.OrderConditionsPrefs.PREFIX_JEENY
+            Provider.PETRA -> com.example.settings.OrderConditionsPrefs.PREFIX_PETRA
+        }
+        val isPriceSet = automationPrefs.getBoolean("${prefix}is_price_set", false)
+        val isPriceEnabled = automationPrefs.getBoolean("${prefix}is_price_enabled", true)
+        val isPriceGreater = automationPrefs.getBoolean("${prefix}is_price_greater", true)
+        val priceFloat = automationPrefs.getFloat("${prefix}price_condition", 2.50f)
+        val priceThreshold = if (isPriceSet) convertPriceToMinorUnits(priceFloat) else null
+        val comparison = if (isPriceGreater) PriceComparison.GREATER_OR_EQUAL else PriceComparison.LESS_OR_EQUAL
+        val providerPriceCondition = PriceCondition(
+            isEnabled = isPriceEnabled,
+            comparison = comparison,
+            thresholdMinorUnits = priceThreshold
+        )
+
+        val isTimeSet = automationPrefs.getBoolean("${prefix}is_time_set", false)
+        val timeMinutes = automationPrefs.getInt("${prefix}time_condition", 0)
+        val timeThreshold = if (isTimeSet && timeMinutes >= 0) timeMinutes else null
+        val providerTimeCondition = TimeCondition(
+            thresholdMinutes = timeThreshold
+        )
+
+        return SettingsSnapshot(
+            providerMode = base.providerMode,
+            priceCondition = providerPriceCondition,
+            timeCondition = providerTimeCondition,
+            blockedLocations = base.blockedLocations,
+            rejectNonMatching = base.rejectNonMatching,
+            soundOnAccept = base.soundOnAccept,
+            autoOpenMap = base.autoOpenMap
+        )
+    }
+
     override fun onInterrupt() {
         try {
             ServiceHealth.recordServiceInterrupted(SystemClock.elapsedRealtime())
@@ -3185,6 +3225,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
             "is_price_set",
             "time_condition",
             "is_time_set",
+            com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED,
+            "jeeny_price_condition",
+            "jeeny_is_price_enabled",
+            "jeeny_is_price_greater",
+            "jeeny_is_price_set",
+            "jeeny_time_condition",
+            "jeeny_is_time_set",
+            "petra_price_condition",
+            "petra_is_price_enabled",
+            "petra_is_price_greater",
+            "petra_is_price_set",
+            "petra_time_condition",
+            "petra_is_time_set",
             "sound_on_accept",
             RejectSettings.KEY_REJECT_NON_MATCHING_ORDERS,
             TaxiAppPrefs.KEY_SELECTED_TAXI_APP,

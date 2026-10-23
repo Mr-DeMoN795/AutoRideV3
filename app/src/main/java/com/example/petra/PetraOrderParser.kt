@@ -9,8 +9,21 @@ import com.example.service.CurrencyHelper
 //   - the reject marker is the EXACT word رفض
 object PetraOrderParser {
 
-    private val PRICE_PATTERN = Regex("""(\d+(?:\.\d+)?)\s*د\s*\.\s*[أا]\.?""")
-    private val PRICE_PREFIX_PATTERN = Regex("""د\s*\.\s*[أا]\.?\s*(\d+(?:\.\d+)?)""")
+    // Supports all Jordan currency variations from CurrencyHelper (د.أ, د.ا, دينار, JOD, JD, etc.)
+    private val CURRENCY_TOKENS: String by lazy {
+        (CurrencyHelper.ALL_JORDAN_CURRENCIES + listOf("د.أ", "د.ا", "د . أ", "د . ا", "د.أ.", "د.ا."))
+            .distinct()
+            .sortedByDescending { it.length }
+            .joinToString("|") { Regex.escape(it) }
+    }
+
+    private val PRICE_PATTERN: Regex by lazy {
+        Regex("""(\d+(?:\.\d+)?)\s*(?:$CURRENCY_TOKENS)""", RegexOption.IGNORE_CASE)
+    }
+
+    private val PRICE_PREFIX_PATTERN: Regex by lazy {
+        Regex("""(?:$CURRENCY_TOKENS)\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+    }
 
     private val TIME_DISTANCE_PATTERN = Regex(
         """(\d+(?:\.\d+)?)\s*دقيقة\s*[\u2022•\-\–]\s*(\d+(?:\.\d+)?)\s*كم"""
