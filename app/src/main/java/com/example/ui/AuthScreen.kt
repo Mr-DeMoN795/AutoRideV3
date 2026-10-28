@@ -439,8 +439,8 @@ fun AuthScreen(
                                             )
                                         } else {
                                             t(
-                                                "انتهت الفترة التجريبية المجانية (7 أيام) لهذا الجهاز. يرجى تسجيل الدخول والاشتراك للمتابعة.",
-                                                "The 7-day free trial has expired for this device. Please sign in to subscribe and continue."
+                                                "انتهت الفترة التجريبية المجانية (3 أيام) لهذا الجهاز. يرجى تسجيل الدخول والاشتراك للمتابعة.",
+                                                "The 3-day free trial has expired for this device. Please sign in to subscribe and continue."
                                             )
                                         },
                                         color = Color.White,

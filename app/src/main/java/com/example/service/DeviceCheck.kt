@@ -168,7 +168,7 @@ object DeviceCheck {
         val firestore = FirebaseManager.firestore ?: FirebaseFirestore.getInstance()
         prefs.edit().putBoolean("device_has_account_created", true).apply()
 
-        // Calculate if the 7-day trial is still active based on the server timestamp
+        // Calculate if the 3-day trial is still active based on the server timestamp
         val firstRegDate = doc.getTimestamp("first_registration_date")
             ?: doc.getTimestamp("createdAt")
             ?: when (val updatedAtValue = doc.get("updatedAt")) {
@@ -180,7 +180,7 @@ object DeviceCheck {
         if (firstRegDate != null) {
             val firstRegTimeMs = firstRegDate.toDate().time
             val elapsedMs = com.example.service.DeviceManager.getEffectiveNow(prefs) - firstRegTimeMs
-            val trialDurationMs = 7L * 24 * 60 * 60 * 1000 // 7 days trial
+            val trialDurationMs = 3L * 24 * 60 * 60 * 1000 // 3 days trial
             val isTrialExpired = elapsedMs >= trialDurationMs
 
             // Calculate remaining trial days
@@ -237,7 +237,7 @@ object DeviceCheck {
             fun cacheTrialLocally() {
                 prefs.edit()
                     .putBoolean("device_has_account_created", true)
-                    .putLong("trial_remaining_days", 7L)
+                    .putLong("trial_remaining_days", 3L)
                     .apply()
             }
 

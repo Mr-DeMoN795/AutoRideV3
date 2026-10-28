@@ -297,7 +297,7 @@ if (auth == null) {
                     val user = auth.currentUser
                     if (user != null) {
                         // No email verification is required anymore. Save user to Firestore
-                        // (creates the 7-day free trial doc) and register the device ONLY now.
+                        // (creates the 3-day free trial doc) and register the device ONLY now.
                         DeviceManager.saveUserDeviceToFirestore(
                             context = context,
                             phoneNumber = normalizedPhone,

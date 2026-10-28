@@ -344,7 +344,7 @@ object DeviceManager {
                 } else if (!freeTrialClaimed && isSignUp) {
                     finalData["freeTrialClaimed"] = true
                     finalData["subscriptionActive"] = true
-                    val trialDurationMs = 7L * 24 * 60 * 60 * 1000
+                    val trialDurationMs = 3L * 24 * 60 * 60 * 1000
                     val trialExpiryMs = getEffectiveNow(prefs) + trialDurationMs
                     val trialExpiryTimestamp = Timestamp(Date(trialExpiryMs))
                     finalData["expiresAt"] = trialExpiryTimestamp
@@ -353,7 +353,7 @@ object DeviceManager {
                     // Save locally to prefs immediately
                     prefs.edit()
                         .putBoolean("device_has_account_created", true)
-                        .putLong("trial_remaining_days", 7L)
+                        .putLong("trial_remaining_days", 3L)
                         .apply()
                 } else {
                     // Existing-user identity/device maintenance must never rewrite,

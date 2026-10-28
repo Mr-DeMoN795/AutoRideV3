@@ -98,7 +98,7 @@ source directory, not an Android module or production dependency.
 
 Jeeny package: `com.example.mocktaxi`, verified against the read-only old repository's
 `MockTaxiTester/app/build.gradle`. Petra package: `com.example.mockpetra`; no previous Petra
-simulator was found. Production application ID remains `com.aistudio.autoclicker.arclick`.
+simulator was found. Production application ID remains `com.autoride.mq`.
 
 Both provide configurable matching/nonmatching fare and ETA, pickup/destination/stops, Accept,
 Reject, partial rendering, same-order updates, different orders, confirmed trips and navigation.
