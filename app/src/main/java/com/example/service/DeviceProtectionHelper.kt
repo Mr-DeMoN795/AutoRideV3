@@ -41,6 +41,29 @@ object DeviceProtectionHelper {
         }
     }
 
+    fun isHuaweiOrHonor(): Boolean {
+        val brand = getDeviceBrand()
+        return brand == DeviceBrand.HUAWEI || brand == DeviceBrand.HONOR
+    }
+
+    private const val PREFS_NAME = "taxi_clicker_prefs"
+    private const val KEY_HUAWEI_CONFIGURED = "huawei_launch_manually_configured"
+
+    fun isBrandProtectionConfigured(context: Context): Boolean {
+        if (isHuaweiOrHonor()) {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_HUAWEI_CONFIGURED, false)
+        }
+        return isBatteryOptimizationExempt(context)
+    }
+
+    fun setBrandProtectionConfigured(context: Context, configured: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HUAWEI_CONFIGURED, configured)
+            .apply()
+    }
+
     fun isBatteryOptimizationExempt(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
         return try {
@@ -141,9 +164,20 @@ object DeviceProtectionHelper {
                 intentCandidates.add(Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT))
             }
             DeviceBrand.HONOR, DeviceBrand.HUAWEI -> {
-                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"))
-                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"))
-                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"))
+                // Modern Honor MagicOS uses com.hihonor.systemmanager
+                intentCandidates.add(Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.optimize.process.ProtectActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent().setClassName("com.hihonor.systemmanager", "com.hihonor.systemmanager.power.ui.HwPowerManagerActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+
+                // Huawei EMUI uses com.huawei.systemmanager
+                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.power.ui.HwPowerManagerActivity").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent("huawei.intent.action.HSM_BOOTAPP_MANAGER").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent("huawei.intent.action.HSM_APPLICATION_ACCESS").putExtra("package_name", pkg).putExtra("packageName", pkg))
+                intentCandidates.add(Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.mainscreen.MainScreenActivity"))
             }
             DeviceBrand.SAMSUNG -> {
                 intentCandidates.add(Intent().setClassName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"))

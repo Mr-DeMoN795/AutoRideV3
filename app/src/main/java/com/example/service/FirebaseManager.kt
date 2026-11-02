@@ -325,6 +325,74 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
     }
 
     /**
+     * Firebase Phone + Password Sign Up strategy:
+     * Creates an account using normalized phone number with deterministic synthetic email on Firebase Authentication.
+     * Automatically saves their phone number, deviceId and registration date directly to Cloud Firestore.
+     */
+    fun createAccountWithPhoneAndPassword(
+        context: Context,
+        phone: String,
+        password: String,
+        isDeviceEligible: Boolean = false,
+        onSuccess: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        val appLang = DeviceSessionPrefs.get(context).getString("app_lang", "ar") ?: "ar"
+
+        val normalizedPhone = PhoneHelper.normalizeSupportedPhone(phone)
+        if (normalizedPhone == null) {
+            onFailure(context.getString(R.string.invalid_phone_number))
+            return
+        }
+
+        val auth = firebaseAuth
+        if (auth == null) {
+            onFailure(mapCreateAccountError(null, "auth unavailable", appLang))
+            return
+        }
+
+        if (!isDeviceEligible) {
+            val err = if (appLang == "ar") {
+                "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل."
+            } else {
+                "This device is already registered to an account. Only one account is allowed per device."
+            }
+            onFailure(err)
+            return
+        }
+
+        val cleanedDigits = normalizedPhone.filter { it.isDigit() }
+        val authEmail = "${cleanedDigits}@autoride.app"
+
+        auth.createUserWithEmailAndPassword(authEmail, password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    val user = auth.currentUser
+                    if (user != null) {
+                        DeviceManager.saveUserDeviceToFirestore(
+                            context = context,
+                            phoneNumber = normalizedPhone,
+                            email = authEmail,
+                            pass = password,
+                            isSignUp = true,
+                            onSuccess = {
+                                onSuccess()
+                            },
+                            onFailure = { error ->
+                                onFailure(error)
+                            }
+                        )
+                    } else {
+                        onFailure("User is null after registration")
+                    }
+                } else {
+                    val errorMessage = task.exception?.localizedMessage ?: "Unknown registration error"
+                    onFailure(mapCreateAccountError(task.exception, errorMessage, appLang))
+                }
+            }
+    }
+
+    /**
      * Maps Firebase Auth account-creation exceptions to friendly, non-technical
      * Arabic / English messages. The device is never marked as registered on failure.
      */
@@ -333,13 +401,13 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
         return when {
             msg.contains("email-already-in-use") || msg.contains("already in use") -> {
                 if (appLang == "ar") {
-                    "هذا البريد الإلكتروني مستخدم بالفعل من قبل حساب آخر. يرجى تسجيل الدخول بهذا الحساب أو استخدام بريد إلكتروني مختلف."
+                    "رقم الهاتف هذا مستخدم بالفعل من قبل حساب آخر. يرجى تسجيل الدخول بهذا الحساب."
                 } else {
-                    "This email is already in use by another account. Please log in with that account or use a different email."
+                    "This phone number is already registered to another account. Please sign in."
                 }
             }
             msg.contains("invalid-email") || msg.contains("malformed") -> {
-                if (appLang == "ar") "صيغة البريد الإلكتروني غير صحيحة." else "The email address format is invalid."
+                if (appLang == "ar") "صيغة البيانات غير صحيحة." else "The input format is invalid."
             }
             msg.contains("weak-password") || msg.contains("password should be at least") -> {
                 if (appLang == "ar") "كلمة المرور ضعيفة جداً. يجب ألا تقل عن 6 خانات." else "Password is too weak. It must be at least 6 characters."
@@ -351,7 +419,7 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
                 if (appLang == "ar") "طلبات كثيرة جداً. يرجى المحاولة لاحقاً." else "Too many requests. Please try again later."
             }
             msg.contains("operation-not-allowed") || msg.contains("operation not allowed") -> {
-                if (appLang == "ar") "إنشاء الحساب بالبريد الإلكتروني غير مفعل حالياً." else "Email account creation is currently disabled."
+                if (appLang == "ar") "إنشاء الحساب غير مفعل حالياً." else "Account creation is currently disabled."
             }
             else -> {
                 if (appLang == "ar") "تعذر إنشاء الحساب. يرجى المحاولة مرة أخرى." else "Could not create the account. Please try again."
@@ -683,4 +751,293 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
             }
     }
 
+    /**
+     * Firebase Phone + Password Log In strategy.
+     * Signs in with the driver's phone number using synthetic email representation or legacy linked email.
+     */
+    fun loginWithPhoneAndPassword(
+        context: Context,
+        phone: String,
+        password: String,
+        onSuccess: () -> Unit,
+        onFailure: (String) -> Unit
+    ) {
+        DeviceCheck.cancelEligibilityCheck()
+        val appLang = DeviceSessionPrefs.get(context).getString("app_lang", "ar") ?: "ar"
+
+        val normalizedPhone = PhoneHelper.normalizeSupportedPhone(phone)
+        if (normalizedPhone == null) {
+            onFailure(context.getString(R.string.invalid_phone_number))
+            return
+        }
+
+        val auth = firebaseAuth
+        if (auth == null) {
+            onFailure(LoginErrorMapper.mapKindToMessage(LoginFailureKind.GENERIC, appLang))
+            return
+        }
+
+        val cleanedDigits = normalizedPhone.filter { it.isDigit() }
+        val syntheticEmail = "${cleanedDigits}@autoride.app"
+
+        LoginDiagnostics.logLoginStart(syntheticEmail)
+
+        fun handleSuccessfulAuth(authEmail: String) {
+            val user = auth.currentUser
+            if (user == null) {
+                onFailure("AUTH_STATE_LOST")
+                return
+            }
+            val uid = user.uid
+            LoginDiagnostics.logLoginAuthSuccess()
+
+            val continueLogin: () -> Unit = {
+                val db = firestore
+                if (db != null) {
+                    var hasCompleted = false
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                    val timeoutRunnable = Runnable {
+                        if (!hasCompleted) {
+                            hasCompleted = true
+                            Log.w(TAG, "Firestore phone fetch timed out. Proceeding with fallback.")
+                            setLoggedIn(context, normalizedPhone, email = authEmail)
+                            onSuccess()
+                        }
+                    }
+                    handler.postDelayed(timeoutRunnable, 8000)
+
+                    db.collection("users").document(uid).get(Source.SERVER)
+                        .addOnCompleteListener { docTask ->
+                            if (!hasCompleted) {
+                                hasCompleted = true
+                                handler.removeCallbacks(timeoutRunnable)
+                                if (docTask.isSuccessful) {
+                                    val doc = docTask.result
+                                    if (doc != null && doc.exists()) {
+                                        val status = doc.getString("status")
+                                        if (status == "disabled") {
+                                            onFailure("APPROVAL_DISABLED")
+                                            return@addOnCompleteListener
+                                        }
+                                        val firestorePhone = doc.getString("phoneNumber") ?: ""
+                                        val normFirestorePhone = PhoneHelper.normalizeSupportedPhone(firestorePhone)
+                                        // Strict phone verification: If this account already has a registered phone number,
+                                        // it MUST match the phone number entered by the driver!
+                                        if (normFirestorePhone != null && normFirestorePhone != normalizedPhone) {
+                                            Log.w(TAG, "Phone mismatch: entered $normalizedPhone but account has $normFirestorePhone")
+                                            FirebaseManager.logout(context)
+                                            onFailure("PHONE_MISMATCH")
+                                            return@addOnCompleteListener
+                                        }
+
+                                        val prefs = DeviceSessionPrefs.get(context)
+                                        val existingLocalPhone = prefs.getString("user_phone", "") ?: ""
+                                        val resolvedPhone = PhoneHelper.resolvePhoneUpdate(
+                                            existingLocalPhone = existingLocalPhone,
+                                            firestorePhone = firestorePhone
+                                        ) ?: normalizedPhone
+
+                                        val subscription = SubscriptionStateResolver.resolveServerDocument(
+                                            serverReadSucceeded = true,
+                                            documentExists = true,
+                                            subscriptionEndsAt = doc.get("subscriptionEndsAt"),
+                                            expiresAt = doc.get("expiresAt"),
+                                            subscriptionActive = doc.get("subscriptionActive"),
+                                            nowMs = DeviceManager.getEffectiveNow(prefs)
+                                        )
+                                        SubscriptionStateStore.save(prefs, uid, subscription)
+
+                                        val loginPrefsEditor = prefs.edit()
+                                        loginPrefsEditor.putString("user_phone", resolvedPhone)
+                                        loginPrefsEditor.apply()
+
+                                        setLoggedIn(context, resolvedPhone, email = authEmail)
+
+                                        DeviceManager.saveUserDeviceToFirestore(
+                                            context = context,
+                                            phoneNumber = resolvedPhone,
+                                            email = authEmail,
+                                            pass = password,
+                                            isSignUp = false
+                                        )
+
+                                        val currentDeviceId = DeviceManager.getOrCreateInstallationId(context)
+                                        db.collection("users").document(uid)
+                                            .set(mapOf("deviceId" to currentDeviceId, "phoneNumber" to resolvedPhone), com.google.firebase.firestore.SetOptions.merge())
+                                            .addOnSuccessListener {
+                                                Log.d(TAG, "Updated deviceId and phone in Firestore for uid $uid")
+                                            }
+                                            .addOnFailureListener { e ->
+                                                Log.e(TAG, "Failed to update deviceId in Firestore for uid $uid", e)
+                                            }
+
+                                        onSuccess()
+                                    } else {
+                                        val fallbackPhone = normalizedPhone
+                                        setLoggedIn(context, fallbackPhone, email = authEmail)
+                                        DeviceManager.saveUserDeviceToFirestore(
+                                            context = context,
+                                            phoneNumber = fallbackPhone,
+                                            email = authEmail,
+                                            pass = password,
+                                            isSignUp = false
+                                        )
+                                        onSuccess()
+                                    }
+                                } else {
+                                    val fallbackPhone = normalizedPhone
+                                    setLoggedIn(context, fallbackPhone, email = authEmail)
+                                    DeviceManager.saveUserDeviceToFirestore(
+                                        context = context,
+                                        phoneNumber = fallbackPhone,
+                                        email = authEmail,
+                                        pass = password,
+                                        isSignUp = false
+                                    )
+                                    onSuccess()
+                                }
+                            }
+                        }
+                } else {
+                    val fallbackPhone = normalizedPhone
+                    setLoggedIn(context, fallbackPhone, email = authEmail)
+                    DeviceManager.saveUserDeviceToFirestore(
+                        context = context,
+                        phoneNumber = fallbackPhone,
+                        email = authEmail,
+                        pass = password,
+                        isSignUp = false
+                    )
+                    onSuccess()
+                }
+            }
+
+            // POST-LOGIN DEVICE OWNERSHIP VALIDATION
+            val dbForOwnership = firestore
+            if (dbForOwnership != null) {
+                val deviceId = DeviceCheck.getPersistentDeviceId(context)
+                var ownershipChecked = false
+                val ownershipHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                val ownershipTimeout = Runnable {
+                    if (!ownershipChecked) {
+                        ownershipChecked = true
+                        Log.w(TAG, "Post-login ownership check timed out. Failing closed.")
+                        FirebaseManager.logout(context)
+                        onFailure("DEVICE_OWNERSHIP_UNVERIFIED")
+                    }
+                }
+                ownershipHandler.postDelayed(ownershipTimeout, 8000)
+                dbForOwnership.collection("registered_devices").document(deviceId).get()
+                    .addOnCompleteListener { regTask ->
+                        if (ownershipChecked) return@addOnCompleteListener
+                        ownershipChecked = true
+                        ownershipHandler.removeCallbacks(ownershipTimeout)
+                        val registeredOwner = if (regTask.isSuccessful) {
+                            regTask.result?.getString("associated_uid")
+                        } else {
+                            Log.w(TAG, "Post-login ownership read failed; failing closed.")
+                            null
+                        }
+                        val result = DeviceSecurity.validatePostLoginOwnership(
+                            authenticatedUid = uid,
+                            registeredOwner = registeredOwner,
+                            readSucceeded = regTask.isSuccessful
+                        )
+                        if (!DeviceSecurity.canAccessDashboard(result)) {
+                            Log.w(TAG, "Post-login ownership validation BLOCKED for uid $uid (result=$result). Signing out.")
+                            FirebaseManager.logout(context)
+                            val errorCode = if (result == PostLoginOwnershipResult.OWNER_MISMATCH) {
+                                "DEVICE_OWNERSHIP_MISMATCH"
+                            } else {
+                                "DEVICE_OWNERSHIP_UNVERIFIED"
+                            }
+                            onFailure(errorCode)
+                        } else {
+                            continueLogin()
+                        }
+                    }
+            } else {
+                continueLogin()
+            }
+        }
+
+        // Try primary authentication with synthetic email
+        auth.signInWithEmailAndPassword(syntheticEmail, password)
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    handleSuccessfulAuth(syntheticEmail)
+                } else {
+                    // Fallback to linked legacy email if present on device,
+                    // BUT STRICTLY ONLY IF the registered phone number matches the entered normalizedPhone!
+                    val prefs = DeviceSessionPrefs.get(context)
+                    val linkedEmail = prefs.getString("linked_account_email", "")?.trim() ?: ""
+                    val userEmail = prefs.getString("user_email", "")?.trim() ?: ""
+                    val cachedPhone = prefs.getString("user_phone", "")?.trim() ?: ""
+                    val normCachedPhone = PhoneHelper.normalizeSupportedPhone(cachedPhone)
+
+                    val candidateEmail = when {
+                        linkedEmail.isNotEmpty() && !linkedEmail.endsWith("@autoride.app") -> linkedEmail
+                        userEmail.isNotEmpty() && !userEmail.endsWith("@autoride.app") -> userEmail
+                        else -> null
+                    }
+
+                    // Only attempt cached legacy email if local registered phone matches the entered phone!
+                    if (candidateEmail != null && normCachedPhone != null && normCachedPhone == normalizedPhone) {
+                        auth.signInWithEmailAndPassword(candidateEmail, password)
+                            .addOnCompleteListener { legacyTask ->
+                                if (legacyTask.isSuccessful) {
+                                    prefs.edit().putString("linked_account_email", candidateEmail).apply()
+                                    handleSuccessfulAuth(candidateEmail)
+                                } else {
+                                    val err = legacyTask.exception ?: task.exception
+                                    val errorMessage = err?.localizedMessage ?: "Unknown login error"
+                                    onFailure(resolveLoginFailureMessage(err, errorMessage, appLang))
+                                }
+                            }
+                    } else {
+                        // Check if this physical device was previously registered with a legacy email account in Firestore,
+                        // and STRICTLY verify that the registered phoneNumber in Firestore matches the entered phone!
+                        val db = firestore
+                        val deviceId = DeviceCheck.getPersistentDeviceId(context)
+                        if (db != null) {
+                            db.collection("user_devices").document(deviceId).get()
+                                .addOnSuccessListener { devDoc ->
+                                    val devEmail = devDoc.getString("email")?.trim() ?: ""
+                                    val devPhone = devDoc.getString("phoneNumber")?.trim() ?: ""
+                                    val normDevPhone = PhoneHelper.normalizeSupportedPhone(devPhone)
+
+                                    if (devEmail.isNotEmpty() &&
+                                        !devEmail.endsWith("@autoride.app") &&
+                                        normDevPhone != null &&
+                                        normDevPhone == normalizedPhone
+                                    ) {
+                                        auth.signInWithEmailAndPassword(devEmail, password)
+                                            .addOnCompleteListener { devTask ->
+                                                if (devTask.isSuccessful) {
+                                                    prefs.edit().putString("linked_account_email", devEmail).apply()
+                                                    handleSuccessfulAuth(devEmail)
+                                                } else {
+                                                    val err = devTask.exception ?: task.exception
+                                                    val errorMessage = err?.localizedMessage ?: "Unknown login error"
+                                                    onFailure(resolveLoginFailureMessage(err, errorMessage, appLang))
+                                                }
+                                            }
+                                    } else {
+                                        // Phone does not match or no registered legacy email: return failure for entered phone
+                                        val errorMessage = task.exception?.localizedMessage ?: "Unknown login error"
+                                        onFailure(resolveLoginFailureMessage(task.exception, errorMessage, appLang))
+                                    }
+                                }
+                                .addOnFailureListener {
+                                    val errorMessage = task.exception?.localizedMessage ?: "Unknown login error"
+                                    onFailure(resolveLoginFailureMessage(task.exception, errorMessage, appLang))
+                                }
+                        } else {
+                            val errorMessage = task.exception?.localizedMessage ?: "Unknown login error"
+                            onFailure(resolveLoginFailureMessage(task.exception, errorMessage, appLang))
+                        }
+                    }
+                }
+            }
+    }
 }

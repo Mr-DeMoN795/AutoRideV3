@@ -111,7 +111,8 @@ class MainActivity : ComponentActivity() {
 
     override fun attachBaseContext(newBase: Context) {
         val prefs = newBase.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
-        val lang = prefs.getString("app_lang", "ar") ?: "ar"
+        val defaultLang = if ((newBase.resources.configuration.locales.get(0)?.language ?: java.util.Locale.getDefault().language).startsWith("ar")) "ar" else "en"
+        val lang = prefs.getString("app_lang", defaultLang) ?: defaultLang
         val locale = java.util.Locale(lang)
         java.util.Locale.setDefault(locale)
         val config = android.content.res.Configuration(newBase.resources.configuration)
@@ -153,7 +154,8 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
 
         setContent {
-            var appLanguageState by remember { mutableStateOf(prefs.getString("app_lang", "ar") ?: "ar") }
+            val defaultLang = if ((resources.configuration.locales.get(0)?.language ?: java.util.Locale.getDefault().language).startsWith("ar")) "ar" else "en"
+            var appLanguageState by remember { mutableStateOf(prefs.getString("app_lang", defaultLang) ?: defaultLang) }
             var isLoggedInState by remember { mutableStateOf(FirebaseManager.isLoggedIn(applicationContext)) }
 
             // Startup Loading State and Rules Popup State
@@ -677,7 +679,7 @@ isStartupLoading = false
                                     Spacer(modifier = Modifier.height(28.dp))
                                     
                                     Text(
-                                        text = if (appLanguageState == "ar") "أوتو رايد كليكر" else "Auto Ride Clicker",
+                                        text = if (appLanguageState == "ar") "اوتو رايد" else "Auto Ride",
                                         color = Color.White,
                                         fontSize = 24.sp,
                                         fontWeight = FontWeight.Bold,
@@ -837,7 +839,7 @@ if (!isLoggedInState) {
                                                         Text(
                                                             text = if (appLanguageState == "ar") {
                                                                 "يرجى قراءة الشروط والأحكام التالية بعناية قبل استخدام التطبيق:\n\n" +
-                                                                "1. إخلاء المسؤولية الكامل: نحن لسنا مسؤولين عن أي شيء يحدث مع تطبيقات التوصيل وحساباتها، وأنا مجرد تطبيق يسمى Auto Ride وليس لدي أي علاقة بأي تطبيق آخر.\n\n" +
+                                                                "1. إخلاء المسؤولية الكامل: نحن لسنا مسؤولين عن أي شيء يحدث مع تطبيقات التوصيل وحساباتها، وأنا مجرد تطبيق يسمى اوتو رايد وليس لدي أي علاقة بأي تطبيق آخر.\n\n" +
                                                                 "2. أمن وحماية النظام: يمنع منعاً باتاً محاولة تعديل التطبيق، أو محاولة اختراقه. أي شخص يحاول اختراق التطبيق أو تعديله سيواجه عقوبات رادعة تشمل إيقاف حسابه فورياً وحظره من الخدمة وملاحقته.\n\n" +
                                                                 "3. الاستخدام المسؤول: هذا التطبيق مصمم لتسهيل النقرات والجدولة لغايات المساعدة. يتحمل المستخدم المسؤولية الكاملة والقانونية عن تشغيل التطبيق وطبيعة استخدامه.\n\n" +
                                                                 "4. شروط الخدمة والتعديل: يحق لإدارة التطبيق تعديل الميزات أو الشروط في أي وقت لضمان سلامة الخدمة واستقرارها."
@@ -1461,8 +1463,8 @@ fun AutoClickerDashboard(
         if (showBatteryNativeDialog) {
             NativeStylePermissionDialog(
                 icon = androidx.compose.material.icons.Icons.Default.Notifications,
-                title = t("هل تريد السماح لـ Auto Ride بتجاهل تحسين البطارية؟", "Allow Auto Ride to ignore battery optimizations?"),
-                description = t("يسمح هذا لخدمة أوتو رايد بالعمل باستمرار في الخلفية لضمان التقاط الطلبات بدون انقطاع.", "This allows the Auto Ride service to run continuously in the background to ensure seamless order capture."),
+                title = t("هل تريد السماح لـ اوتو رايد بتجاهل تحسين البطارية؟", "Allow Auto Ride to ignore battery optimizations?"),
+                description = t("يسمح هذا لخدمة اوتو رايد بالعمل باستمرار في الخلفية لضمان التقاط الطلبات بدون انقطاع.", "This allows the Auto Ride service to run continuously in the background to ensure seamless order capture."),
                 allowText = t("سماح", "Allow"),
                 dismissText = t("عدم السماح", "Don't allow"),
                 onAllow = {
@@ -1501,8 +1503,8 @@ fun AutoClickerDashboard(
         if (showOverlayNativeDialog) {
             NativeStylePermissionDialog(
                 icon = androidx.compose.material.icons.Icons.Default.Notifications,
-                title = t("هل تريد السماح لـ Auto Ride بالظهور فوق التطبيقات الأخرى؟", "Allow Auto Ride to display over other apps?"),
-                description = t("يسمح هذا لـ Auto Ride برسم لوحة التحكم العائمة وبدء وإيقاف الخدمة فوق تطبيق التاكسي.", "This allows Auto Ride to draw the floating control bar and start/stop the service over the taxi app."),
+                title = t("هل تريد السماح لـ اوتو رايد بالظهور فوق التطبيقات الأخرى؟", "Allow Auto Ride to display over other apps?"),
+                description = t("يسمح هذا لـ اوتو رايد برسم لوحة التحكم العائمة وبدء وإيقاف الخدمة فوق تطبيق التاكسي.", "This allows Auto Ride to draw the floating control bar and start/stop the service over the taxi app."),
                 allowText = t("سماح", "Allow"),
                 dismissText = t("عدم السماح", "Don't allow"),
                 onAllow = {
@@ -1528,8 +1530,8 @@ fun AutoClickerDashboard(
         if (showAccessibilityNativeDialog) {
             NativeStylePermissionDialog(
                 icon = androidx.compose.material.icons.Icons.Default.Notifications,
-                title = t("هل تريد السماح لـ Auto Ride باستخدام خدمة إمكانية الوصول؟", "Allow Auto Ride to use Accessibility Service?"),
-                description = t("يسمح هذا لـ Auto Ride بمحاكاة النقرات التلقائية لقبول الطلبات تلقائياً وبأقصى سرعة.", "This allows Auto Ride to simulate automatic clicks to accept orders automatically and at maximum speed."),
+                title = t("هل تريد السماح لـ اوتو رايد باستخدام خدمة إمكانية الوصول؟", "Allow Auto Ride to use Accessibility Service?"),
+                description = t("يسمح هذا لـ اوتو رايد بمحاكاة النقرات التلقائية لقبول الطلبات تلقائياً وبأقصى سرعة.", "This allows Auto Ride to simulate automatic clicks to accept orders automatically and at maximum speed."),
                 allowText = t("سماح", "Allow"),
                 dismissText = t("عدم السماح", "Don't allow"),
                 onAllow = {

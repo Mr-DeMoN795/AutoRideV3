@@ -2,6 +2,8 @@ package com.example.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
@@ -43,6 +45,7 @@ import com.example.service.DeviceSecurity
 import com.example.service.DeviceEligibility
 import com.example.service.DeviceAssociationOutcome
 import com.example.service.EmailValidator
+import com.example.service.CliQDetails
 import com.example.service.PhoneHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -118,24 +121,14 @@ fun AuthScreen(
     }
 
     // Inputs State
-    var emailInput by rememberSaveable { mutableStateOf("") }
-    var confirmEmailInput by rememberSaveable { mutableStateOf("") }
     var phoneInput by rememberSaveable { mutableStateOf("") }
     var passwordInput by rememberSaveable { mutableStateOf("") }
     var passwordConfirmInput by rememberSaveable { mutableStateOf("") }
     var isPasswordVisible by rememberSaveable { mutableStateOf(false) }
-    var selectedCountryCode by rememberSaveable { mutableStateOf("") } // No default - user must pick
+    var selectedCountryCode by rememberSaveable { mutableStateOf(prefs.getString("selected_country_code", "") ?: "") }
 
-    // Reset Password States
-    var showResetPasswordDialog by rememberSaveable { mutableStateOf(false) }
-    var resetEmailInput by rememberSaveable { mutableStateOf("") }
-
-    // Final email confirmation dialog (reduces accidental mistyped emails since
-    // email verification is no longer required).
-    var showEmailConfirmationDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingEmail by rememberSaveable { mutableStateOf("") }
-    var pendingPhone by rememberSaveable { mutableStateOf("") }
-    var pendingPassword by rememberSaveable { mutableStateOf("") }
+    // Support / Reset Password Dialog State
+    var showWhatsAppSupportDialog by rememberSaveable { mutableStateOf(false) }
 
     // Translation helper
     fun t(ar: String, en: String): String = if (appLanguage == "ar") ar else en
@@ -186,7 +179,7 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(24.dp))
 
                 Text(
-                    text = t("أوتو رايد", "Auto Ride"),
+                    text = t("اوتو رايد", "Auto Ride"),
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -273,7 +266,7 @@ fun AuthScreen(
 
             // App Name / Header text
             Text(
-                text = t("أوتو رايد", "Auto Ride"),
+                text = t("اوتو رايد", "Auto Ride"),
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
@@ -455,208 +448,136 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(24.dp))
 
-                    // EMAIL INPUT
+                    // PHONE NUMBER INPUT (Both Login and Sign-Up)
                     Text(
-                        text = t("البريد الإلكتروني", "Email Address"),
+                        text = t("اختر الدولة ورقم الهاتف", "Select Country & Phone Number"),
                         color = Color.LightGray,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Start
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = { emailInput = com.example.service.EmailValidator.sanitizeEmail(it) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("email_input"),
-                        shape = RoundedCornerShape(12.dp),
-                        placeholder = { Text(t("مثال: user@example.com", "Ex: user@example.com"), color = Color.DarkGray) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Email,
-                                contentDescription = null,
-                                tint = Color.Gray
-                            )
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = primaryColor,
-                            unfocusedBorderColor = dividerColor,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedContainerColor = inputBgColor,
-                            unfocusedContainerColor = inputBgColor
-                        )
-                    )
-
-                    // CONFIRM EMAIL INPUT (Only for Create Account mode)
-                    if (isSignUpMode) {
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        Text(
-                            text = t("تأكيد البريد الإلكتروني", "Confirm Email Address"),
-                            color = Color.LightGray,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Start
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        OutlinedTextField(
-                            value = confirmEmailInput,
-                            onValueChange = { confirmEmailInput = EmailValidator.sanitizeEmail(it) },
+                    // Country selection buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Jordan Button
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("confirm_email_input"),
-                            shape = RoundedCornerShape(12.dp),
-                            placeholder = { Text(t("أعد إدخال البريد الإلكتروني", "Re-enter Email"), color = Color.DarkGray) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Email,
-                                    contentDescription = null,
-                                    tint = Color.Gray
+                                .weight(1f)
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selectedCountryCode == "+962") primaryColor else inputBgColor)
+                                .border(
+                                    1.dp,
+                                    if (selectedCountryCode == "+962") primaryColor else dividerColor,
+                                    RoundedCornerShape(12.dp)
                                 )
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryColor,
-                                unfocusedBorderColor = dividerColor,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedContainerColor = inputBgColor,
-                                unfocusedContainerColor = inputBgColor
-                            )
-                        )
-                    }
-
-                    // PHONE NUMBER INPUT (Only for Create Account mode)
-                    if (isSignUpMode) {
-                        Spacer(modifier = Modifier.height(18.dp))
-
-                        Text(
-                            text = t("اختر الدولة ورقم الهاتف", "Select Country & Phone Number"),
-                            color = Color.LightGray,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Start
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Country selection buttons
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                .clickable {
+                                    selectedCountryCode = "+962"
+                                    prefs.edit().putString("selected_country_code", "+962").apply()
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            // Jordan Button
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selectedCountryCode == "+962") primaryColor else inputBgColor)
-                                    .border(
-                                        1.dp,
-                                        if (selectedCountryCode == "+962") primaryColor else dividerColor,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable { selectedCountryCode = "+962" },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = "🇯🇴",
-                                        fontSize = 18.sp
-                                    )
-                                    Text(
-                                        text = t("الأردن", "Jordan"),
-                                        color = if (selectedCountryCode == "+962") Color.Black else Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            // Saudi Arabia Button
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selectedCountryCode == "+966") primaryColor else inputBgColor)
-                                    .border(
-                                        1.dp,
-                                        if (selectedCountryCode == "+966") primaryColor else dividerColor,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .clickable { selectedCountryCode = "+966" },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = "🇸🇦",
-                                        fontSize = 18.sp
-                                    )
-                                    Text(
-                                        text = t("السعودية", "Saudi"),
-                                        color = if (selectedCountryCode == "+966") Color.Black else Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "🇯🇴",
+                                    fontSize = 18.sp
+                                )
+                                Text(
+                                    text = t("الأردن", "Jordan"),
+                                    color = if (selectedCountryCode == "+962") Color.Black else Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        // Phone input field (only visible after country is selected)
-                        if (selectedCountryCode.isNotEmpty()) {
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                OutlinedTextField(
-                                    value = phoneInput,
-                                    onValueChange = {
-                                        if (it.all { char -> char.isDigit() }) {
-                                            phoneInput = it
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("phone_input"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    placeholder = { Text(t("مثال: 501234567", "Ex: 501234567"), color = Color.DarkGray) },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                    prefix = {
-                                        Text(
-                                            text = "$selectedCountryCode ",
-                                            color = primaryColor,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Default.Phone,
-                                            contentDescription = null,
-                                            tint = Color.Gray
-                                        )
-                                    },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = primaryColor,
-                                        unfocusedBorderColor = dividerColor,
-                                        focusedTextColor = Color.White,
-                                        unfocusedTextColor = Color.White,
-                                        focusedContainerColor = inputBgColor,
-                                        unfocusedContainerColor = inputBgColor
-                                    )
+                        // Saudi Arabia Button
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selectedCountryCode == "+966") primaryColor else inputBgColor)
+                                .border(
+                                    1.dp,
+                                    if (selectedCountryCode == "+966") primaryColor else dividerColor,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable {
+                                    selectedCountryCode = "+966"
+                                    prefs.edit().putString("selected_country_code", "+966").apply()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "🇸🇦",
+                                    fontSize = 18.sp
+                                )
+                                Text(
+                                    text = t("السعودية", "Saudi"),
+                                    color = if (selectedCountryCode == "+966") Color.Black else Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Phone input field (only visible after country is selected)
+                    if (selectedCountryCode.isNotEmpty()) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = phoneInput,
+                                onValueChange = {
+                                    if (it.all { char -> char.isDigit() }) {
+                                        phoneInput = it
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("phone_input"),
+                                shape = RoundedCornerShape(12.dp),
+                                placeholder = {
+                                    Text(
+                                        if (selectedCountryCode == "+962") t("مثال: 791234567", "Ex: 791234567")
+                                        else t("مثال: 501234567", "Ex: 501234567"),
+                                        color = Color.DarkGray
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                prefix = {
+                                    Text(
+                                        text = "$selectedCountryCode ",
+                                        color = primaryColor,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Phone,
+                                        contentDescription = null,
+                                        tint = Color.Gray
+                                    )
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = primaryColor,
+                                    unfocusedBorderColor = dividerColor,
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedContainerColor = inputBgColor,
+                                    unfocusedContainerColor = inputBgColor
+                                )
+                            )
                         }
                     }
 
@@ -718,8 +639,7 @@ fun AuthScreen(
                         ) {
                             TextButton(
                                 onClick = {
-                                    resetEmailInput = emailInput.trim()
-                                    showResetPasswordDialog = true
+                                    showWhatsAppSupportDialog = true
                                 },
                                 contentPadding = PaddingValues(0.dp)
                             ) {
@@ -812,74 +732,67 @@ fun AuthScreen(
                     // SUBMIT ACTION BUTTON
                     Button(
                         onClick = {
-                            if (emailInput.isBlank() || passwordInput.isBlank()) {
-                                Toast.makeText(context, t("يرجى ملء جميع الحقول المطلوبة", "Please fill in all fields"), Toast.LENGTH_SHORT).show()
-                                return@Button
-                            }
-                            if (isSignUpMode && selectedCountryCode.isEmpty()) {
+                            if (selectedCountryCode.isEmpty()) {
                                 Toast.makeText(context, t("يرجى اختيار الدولة (الأردن أو السعودية)", "Please select a country (Jordan or Saudi Arabia)"), Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
-                            if (isSignUpMode && phoneInput.isBlank()) {
+                            if (phoneInput.isBlank()) {
                                 Toast.makeText(context, t("يرجى إدخال رقم الهاتف", "Please enter phone number"), Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
-                            if (isSignUpMode && normalizedPhoneNumber == null) {
+                            if (normalizedPhoneNumber == null) {
                                 Toast.makeText(context, context.getString(R.string.invalid_phone_number), Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
-                            if (isSignUpMode && passwordInput != passwordConfirmInput) {
-                                Toast.makeText(context, t("كلمات المرور غير متطابقة", "Passwords do not match"), Toast.LENGTH_SHORT).show()
+                            if (passwordInput.isBlank()) {
+                                Toast.makeText(context, t("يرجى إدخال كلمة المرور", "Please enter password"), Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
                             if (passwordInput.length < 6) {
                                 Toast.makeText(context, t("يجب أن تكون كلمة المرور 6 خانات على الأقل", "Password must be at least 6 characters"), Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
+                            if (isSignUpMode && passwordInput != passwordConfirmInput) {
+                                Toast.makeText(context, t("كلمات المرور غير متطابقة", "Passwords do not match"), Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+
+                            val validatedPhone = normalizedPhoneNumber ?: return@Button
 
                             isLoading = true
                             if (isSignUpMode) {
-                                val validatedPhone = normalizedPhoneNumber ?: return@Button
-                                // Normalize emails for the confirmation comparison (case-insensitive, trimmed).
-                                val enteredEmail = EmailValidator.sanitizeEmail(emailInput)
-                                val enteredConfirm = EmailValidator.sanitizeEmail(confirmEmailInput)
-                                if (enteredConfirm.isEmpty()) {
-                                    isLoading = false
-                                    Toast.makeText(context, t("يرجى تأكيد البريد الإلكتروني", "Please confirm your email address"), Toast.LENGTH_SHORT).show()
-                                    return@Button
-                                }
-                                if (!enteredEmail.equals(enteredConfirm, ignoreCase = true)) {
-                                    isLoading = false
-                                    Toast.makeText(context, t("البريد الإلكتروني وتأكيده غير متطابقين", "The email and confirmation email do not match"), Toast.LENGTH_LONG).show()
-                                    return@Button
-                                }
-                                scope.launch {
-                                    val emailValidation = EmailValidator.validateEmail(enteredEmail)
-                                    if (!emailValidation.isValid) {
-                                        isLoading = false
-                                        Toast.makeText(context, emailValidation.errorMessage, Toast.LENGTH_LONG).show()
-                                        return@launch
-                                    }
+                                val cleanedDigits = validatedPhone.filter { it.isDigit() }
+                                val authEmail = "${cleanedDigits}@autoride.app"
 
-                                    // Device must be eligible for its one-time account before creation.
-                                    // Only a confirmed ALLOWED association may proceed to account
-                                    // creation. BLOCKED_USED (bound to another account) and
-                                    // BLOCKED_UNKNOWN (unverifiable) both stop signup.
-                                    DeviceManager.checkDeviceAssociation(context, enteredEmail) { outcome, existingEmail ->
+                                scope.launch {
+                                    DeviceManager.checkDeviceAssociation(context, authEmail) { outcome, existingEmail ->
                                         when (outcome) {
                                             DeviceAssociationOutcome.ALLOWED -> {
-                                                isLoading = false
                                                 deviceEligibilityConfirmed = true
-                                                // Show the final email confirmation dialog before creating anything.
-                                                pendingEmail = enteredEmail
-                                                pendingPhone = validatedPhone
-                                                pendingPassword = passwordInput
-                                                showEmailConfirmationDialog = true
+                                                FirebaseManager.createAccountWithPhoneAndPassword(
+                                                    context = context,
+                                                    phone = validatedPhone,
+                                                    password = passwordInput,
+                                                    isDeviceEligible = true,
+                                                    onSuccess = {
+                                                        isLoading = false
+                                                        Toast.makeText(
+                                                            context,
+                                                            t("تم إنشاء الحساب بنجاح", "Account created successfully"),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                        onAuthSuccess()
+                                                    },
+                                                    onFailure = { error ->
+                                                        isLoading = false
+                                                        Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+                                                    }
+                                                )
                                             }
                                             DeviceAssociationOutcome.BLOCKED_USED -> {
                                                 isLoading = false
                                                 deviceEligibilityConfirmed = false
-                                                val errMsg = if (existingEmail.isNullOrBlank()) {
+                                                val errMsg = if (existingEmail.isNullOrBlank() || existingEmail.endsWith("@autoride.app")) {
                                                     t(
                                                         "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل.",
                                                         "This device is already registered to an account. Only one account is allowed per device."
@@ -895,8 +808,6 @@ fun AuthScreen(
                                             DeviceAssociationOutcome.BLOCKED_UNKNOWN -> {
                                                 isLoading = false
                                                 deviceEligibilityConfirmed = false
-                                                // UNKNOWN still blocks account creation, but it must NOT
-                                                // look like a confirmed "already registered" verdict.
                                                 Toast.makeText(
                                                     context,
                                                     t(
@@ -910,22 +821,9 @@ fun AuthScreen(
                                     }
                                 }
                             } else {
-                                // LOGIN path (not account creation).
-                                //
-                                // Pre-login we do NOT compare the temporary anonymous
-                                // UID against registered_devices/{deviceId}.associated_uid:
-                                // the anonymous UID is NOT the identity of the account the
-                                // user intends to log into. A REGISTERED device must be
-                                // allowed to proceed to LOGIN so the real owner can get in.
-                                //
-                                // The REAL ownership validation happens POST-login inside
-                                // loginWithEmailAndPassword(): the freshly-authenticated
-                                // UID is compared against the authoritative binding and a
-                                // mismatched account is blocked + signed out before it can
-                                // reach the Dashboard.
-                                FirebaseManager.loginWithEmailAndPassword(
+                                FirebaseManager.loginWithPhoneAndPassword(
                                     context = context,
-                                    email = emailInput.trim(),
+                                    phone = validatedPhone,
                                     password = passwordInput,
                                     onSuccess = {
                                         isLoading = false
@@ -941,8 +839,6 @@ fun AuthScreen(
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         } else if (error == "DEVICE_OWNERSHIP_MISMATCH" || error.startsWith("DEVICE_OWNERSHIP_MISMATCH")) {
-                                            // A different account authenticated on this
-                                            // registered device. Blocked + signed out.
                                             Toast.makeText(
                                                 context,
                                                 t(
@@ -952,9 +848,6 @@ fun AuthScreen(
                                                 Toast.LENGTH_LONG
                                             ).show()
                                         } else if (error == "DEVICE_OWNERSHIP_UNVERIFIED" || error.startsWith("DEVICE_OWNERSHIP_UNVERIFIED")) {
-                                            // Ownership could NOT be verified (read failure / timeout /
-                                            // offline). Fail closed, but do NOT claim a confirmed
-                                            // "different account" — the real cause is connectivity.
                                             Toast.makeText(
                                                 context,
                                                 t(
@@ -969,6 +862,15 @@ fun AuthScreen(
                                                 t(
                                                     "تعذر تأكيد جلسة تسجيل الدخول. يرجى المحاولة مرة أخرى.",
                                                     "Could not confirm the sign-in session. Please try again."
+                                                ),
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        } else if (error == "PHONE_MISMATCH" || error.startsWith("PHONE_MISMATCH")) {
+                                            Toast.makeText(
+                                                context,
+                                                t(
+                                                    "رقم الهاتف غير مسجل أو غير مطابق لهذا الحساب.",
+                                                    "Phone number is not registered or does not match this account."
                                                 ),
                                                 Toast.LENGTH_LONG
                                             ).show()
@@ -1008,183 +910,82 @@ fun AuthScreen(
     }
     }
 
-    if (showResetPasswordDialog) {
+    if (showWhatsAppSupportDialog) {
         AlertDialog(
-            onDismissRequest = { showResetPasswordDialog = false },
+            onDismissRequest = { showWhatsAppSupportDialog = false },
             title = {
                 Text(
-                    text = t("إعادة تعيين كلمة المرور", "Reset Password"),
+                    text = t("استعادة كلمة المرور", "Reset Password"),
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(
                         text = t(
-                            "أدخل بريدك الإلكتروني المسجل وسنقوم بإرسال رابط لتغيير كلمة المرور الخاصة بك.",
-                            "Enter your registered email and we will send you a password reset link."
+                            "لاستعادة كلمة المرور الخاصة بحسابك، يرجى التواصل مباشرة مع إدارة التطبيق والدعم الفني عبر واتساب لمساعدتك في استعادة حسابك بسرعة وأمان.",
+                            "To reset your account password, please contact admin support directly via WhatsApp for fast and secure assistance."
                         ),
                         color = Color.LightGray,
-                        fontSize = 14.sp
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
                     )
-                    OutlinedTextField(
-                        value = resetEmailInput,
-                        onValueChange = { resetEmailInput = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("reset_email_input"),
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = primaryColor.copy(alpha = 0.15f)),
+                        border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.4f)),
                         shape = RoundedCornerShape(12.dp),
-                        placeholder = { Text(t("user@example.com", "user@example.com"), color = Color.DarkGray) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = primaryColor,
-                            unfocusedBorderColor = dividerColor,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedContainerColor = inputBgColor,
-                            unfocusedContainerColor = inputBgColor
-                        )
-                    )
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Phone,
+                                contentDescription = null,
+                                tint = primaryColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "+962 7 9599 8525",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (resetEmailInput.isBlank()) {
-                            Toast.makeText(context, t("يرجى إدخال البريد الإلكتروني", "Please enter your email"), Toast.LENGTH_SHORT).show()
-                            return@Button
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(CliQDetails.supportWhatsAppUrl()))
+                            context.startActivity(intent)
                         }
-                        FirebaseManager.sendPasswordResetEmail(
-                            email = resetEmailInput.trim(),
-                            appLang = appLanguage,
-                            onSuccess = {
-                                Toast.makeText(
-                                    context,
-                                    t(
-                                        "إذا كان هناك حساب مرتبط بهذا البريد الإلكتروني، فقد تم إرسال رابط إعادة تعيين كلمة المرور.",
-                                        "If an account exists for this email, a password reset email has been sent."
-                                    ),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                showResetPasswordDialog = false
-                            },
-                            onFailure = { error ->
-                                if (error == "network_error") {
-                                    Toast.makeText(
-                                        context,
-                                        t("حدثت مشكلة في الشبكة. يرجى المحاولة مرة أخرى.", "There was a network problem. Please try again."),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                } else {
-                                    Toast.makeText(context, error, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        )
+                        showWhatsAppSupportDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text(t("إرسال", "Send"), color = Color.Black, fontWeight = FontWeight.Bold)
+                    Icon(
+                        imageVector = Icons.Default.Send,
+                        contentDescription = null,
+                        tint = Color.Black,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(t("مراسلة الدعم (واتساب)", "Contact WhatsApp"), color = Color.Black, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(
-                    onClick = { showResetPasswordDialog = false }
+                    onClick = { showWhatsAppSupportDialog = false }
                 ) {
                     Text(t("إلغاء", "Cancel"), color = Color.Gray)
-                }
-            },
-            containerColor = darkCardColor,
-            shape = RoundedCornerShape(16.dp)
-        )
-    }
-
-    if (showEmailConfirmationDialog) {
-        AlertDialog(
-            onDismissRequest = { showEmailConfirmationDialog = false },
-            title = {
-                Text(
-                    text = t("تأكيد البريد الإلكتروني", "Confirm Email"),
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = pendingEmail,
-                        style = androidx.compose.ui.text.TextStyle(
-                            textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
-                        ),
-                        color = primaryColor,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = t(
-                            "سيُستخدم هذا البريد الإلكتروني لاستعادة كلمة المرور. تأكد من صحته.",
-                            "This email will be used for password recovery. Make sure it is correct."
-                        ),
-                        color = Color.LightGray,
-                        fontSize = 14.sp
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isLoading,
-                    onClick = {
-                        // Create Account: continue to Firebase Auth account creation.
-                        if (isLoading) return@Button
-                        isLoading = true
-                        showEmailConfirmationDialog = false
-                        FirebaseManager.createAccountWithEmailPhoneAndPassword(
-                            context = context,
-                            email = pendingEmail,
-                            phone = pendingPhone,
-                            password = pendingPassword,
-                            // The REAL device-eligibility result is authoritative, never a
-                            // hardcoded true: the Auth account is only created after the
-                            // device association check confirmed account creation is allowed.
-                            isDeviceEligible = deviceEligibilityConfirmed,
-                            onSuccess = {
-                                isLoading = false
-                                Toast.makeText(
-                                    context,
-                                    t("تم إنشاء الحساب بنجاح", "Account created successfully"),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                                onAuthSuccess()
-                            },
-                            onFailure = { error ->
-                                isLoading = false
-                                Toast.makeText(context, error, Toast.LENGTH_LONG).show()
-                                showEmailConfirmationDialog = false
-                            }
-                        )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = primaryColor),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(t("إنشاء الحساب", "Create Account"), color = Color.Black, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        // Edit: close dialog, return to the form, do NOT create anything.
-                        showEmailConfirmationDialog = false
-                        pendingEmail = ""
-                        pendingPhone = ""
-                        pendingPassword = ""
-                        deviceEligibilityConfirmed = false
-                    }
-                ) {
-                    Text(t("تعديل", "Edit"), color = Color.Gray)
                 }
             },
             containerColor = darkCardColor,

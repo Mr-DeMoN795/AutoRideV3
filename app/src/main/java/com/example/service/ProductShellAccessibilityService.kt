@@ -132,6 +132,70 @@ class ProductShellAccessibilityService : AccessibilityService() {
         return START_NOT_STICKY
     }
 
+    internal fun inspectHuaweiAppLaunchEvent(event: AccessibilityEvent?) {
+        try {
+            val root = rootInActiveWindow ?: event?.source ?: return
+            var autoChecked = false
+            var autoFound = false
+            var autoLaunchChecked = false
+            var secondaryLaunchChecked = false
+            var backgroundLaunchChecked = false
+
+            fun visit(node: AccessibilityNodeInfo?) {
+                if (node == null) return
+                val text = node.text?.toString() ?: ""
+                val desc = node.contentDescription?.toString() ?: ""
+                val combined = "$text $desc".lowercase()
+
+                if (combined.contains("إدارة تلقائية") || combined.contains("manage automatically")) {
+                    autoFound = true
+                    if (node.isCheckable && node.isChecked) autoChecked = true
+                }
+                if (combined.contains("التشغيل التلقائي") || combined.contains("auto-launch") || combined.contains("auto launch")) {
+                    if (node.isCheckable && node.isChecked) autoLaunchChecked = true
+                }
+                if (combined.contains("التشغيل الثانوي") || combined.contains("secondary launch")) {
+                    if (node.isCheckable && node.isChecked) secondaryLaunchChecked = true
+                }
+                if (combined.contains("التشغيل في الخلفية") || combined.contains("run in background")) {
+                    if (node.isCheckable && node.isChecked) backgroundLaunchChecked = true
+                }
+
+                if (node.isCheckable) {
+                    val p = node.parent
+                    val parentText = "${p?.text} ${p?.contentDescription}".lowercase()
+                    if (parentText.contains("إدارة تلقائية") || parentText.contains("manage automatically")) {
+                        autoFound = true
+                        if (node.isChecked) autoChecked = true
+                    }
+                    if (parentText.contains("التشغيل التلقائي") || parentText.contains("auto-launch")) {
+                        if (node.isChecked) autoLaunchChecked = true
+                    }
+                    if (parentText.contains("التشغيل الثانوي") || parentText.contains("secondary launch")) {
+                        if (node.isChecked) secondaryLaunchChecked = true
+                    }
+                    if (parentText.contains("التشغيل في الخلفية") || parentText.contains("run in background")) {
+                        if (node.isChecked) backgroundLaunchChecked = true
+                    }
+                }
+
+                for (i in 0 until node.childCount) {
+                    visit(node.getChild(i))
+                }
+            }
+
+            visit(root)
+
+            // When auto is OFF and manual switches are ON (or at least background launch is verified)
+            if (autoFound && !autoChecked && (backgroundLaunchChecked || autoLaunchChecked || secondaryLaunchChecked)) {
+                DeviceProtectionHelper.setBrandProtectionConfigured(applicationContext, true)
+                Log.d("ProductShellService", "Huawei/Honor manual launch verified via accessibility inspection")
+            }
+        } catch (_: Throwable) {
+            // Fail-open
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
             val nowMs = SystemClock.elapsedRealtime()
@@ -142,6 +206,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
 
             val rawPackage = event?.packageName?.toString()
+            if (rawPackage == "com.huawei.systemmanager" || rawPackage == "com.hihonor.systemmanager") {
+                inspectHuaweiAppLaunchEvent(event)
+                return
+            }
             val provider = TaxiTestIdentity.resolveProvider(rawPackage) ?: return
 
             try {

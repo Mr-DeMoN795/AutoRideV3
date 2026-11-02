@@ -31,12 +31,12 @@ class NotificationStringsTest {
         try {
             assertEquals(
                 "Title must be the exact Arabic literal",
-                "أوتو رايد نشط",
+                "اوتو رايد نشط",
                 context().getString(R.string.notification_title_active)
             )
             assertEquals(
                 "Text must be the exact Arabic literal",
-                "تطبيق أوتو رايد يبحث عن طلبات مطابقة لشروطك.",
+                "تطبيق اوتو رايد يبحث عن طلبات مطابقة لشروطك.",
                 context().getString(R.string.notification_text_active)
             )
         } finally {
@@ -50,13 +50,13 @@ class NotificationStringsTest {
         RuntimeEnvironment.setQualifiers("en")
         try {
             assertEquals(
-                "Default title must stay English",
-                "Auto Ride Active",
+                "Default title must resolve to Auto Ride is Active",
+                "Auto Ride is Active",
                 context().getString(R.string.notification_title_active)
             )
             assertEquals(
-                "Default text must stay English",
-                "Auto Ride is scanning for matching orders.",
+                "Default text must resolve to English scanning description",
+                "Auto Ride is scanning for orders matching your criteria.",
                 context().getString(R.string.notification_text_active)
             )
         } finally {

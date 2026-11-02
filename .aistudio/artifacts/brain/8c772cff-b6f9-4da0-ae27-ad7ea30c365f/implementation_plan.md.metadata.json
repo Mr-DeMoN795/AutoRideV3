@@ -1,0 +1,6 @@
+{
+  "summary":  "Comprehensive diagnosis and architecture plan for preventing app malfunctions and mid-operation stops. Covers all three failure domains: internal code bottlenecks and pipeline accumulation, AccessibilityService unbinds/zombie states, and aggressive OEM background killers across Xiaomi, Huawei, and Samsung. Details automated self-healing, watchdog keep-alive, and clean-on-stop pipeline teardown.",
+  "updatedAt":  "2026-11-02T13:34:45.833732962Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

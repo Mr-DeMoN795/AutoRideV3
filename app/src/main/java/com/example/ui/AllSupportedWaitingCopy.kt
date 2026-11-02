@@ -20,7 +20,7 @@ fun allSupportedWaitingCopy(
     }
     return if (isArabic) {
         AllSupportedWaitingCopy(
-            title = "أوتو رايد في وضع الانتظار",
+            title = "اوتو رايد في وضع الانتظار",
             acceptedFrom = "تم قبول طلب من:",
             providerName = providerName,
             explanation = "لن يتم قبول أي طلب آخر حتى تنتهي الرحلة الحالية.",

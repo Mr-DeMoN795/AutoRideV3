@@ -225,7 +225,7 @@ fun AutoRideHomeScreen(
                     Modifier.align(Alignment.CenterStart)
                 )
                 Text(
-                    "Auto Ride",
+                    t("اوتو رايد", "Auto Ride"),
                     color = Gold,
                     fontSize = 23.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -264,7 +264,7 @@ fun AutoRideHomeScreen(
                     ) {
                         Icon(Icons.Default.PlayArrow, null, tint = Gold, modifier = Modifier.size(38.dp))
                     }
-                    Text("Auto Ride", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Text(t("اوتو رايد", "Auto Ride"), color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Text(
                         if (isRunning) t("يعمل الآن", "Detecting orders") else t("جاهز لاكتشاف الطلبات", "Ready to detect orders"),
                         color = Muted,
@@ -628,7 +628,26 @@ fun AutoRideOptionsScreen(
     fun t(ar: String, en: String) = if (isArabic) ar else en
     val verticalMargin = dimensionResource(R.dimen.screen_vertical_margin)
     val cardSpacing = dimensionResource(R.dimen.card_spacing)
+    val context = androidx.compose.ui.platform.LocalContext.current
     var showCleanCacheDialog by remember { mutableStateOf(false) }
+    var showHuaweiGuideDialog by remember { mutableStateOf(false) }
+
+    if (showHuaweiGuideDialog) {
+        HuaweiAppLaunchGuideDialog(
+            isArabic = isArabic,
+            onDismiss = {
+                showHuaweiGuideDialog = false
+            },
+            onOpenSettings = {
+                showHuaweiGuideDialog = false
+                onBrandFix()
+            },
+            onConfirmConfigured = {
+                com.example.service.DeviceProtectionHelper.setBrandProtectionConfigured(context, true)
+                showHuaweiGuideDialog = false
+            }
+        )
+    }
 
     if (showCleanCacheDialog) {
         AlertDialog(
@@ -678,8 +697,8 @@ fun AutoRideOptionsScreen(
 
     ResponsiveContent {
         Column(Modifier.fillMaxSize().padding(vertical = verticalMargin).navigationBarsPadding().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(cardSpacing)) {
-            ScreenHeader(t("الخيارات", "Options"), t("إعداد Auto Ride", "Configure Auto Ride"), onBack)
-            SectionCard(t("الصلاحيات والحماية", "Permissions & Protection"), t("مطلوبة لعمل Auto Ride بشكل مستمر دون توقف", "Required for Auto Ride to work continuously without stopping.")) {
+            ScreenHeader(t("الخيارات", "Options"), t("إعداد اوتو رايد", "Configure Auto Ride"), onBack)
+            SectionCard(t("الصلاحيات والحماية", "Permissions & Protection"), t("مطلوبة لعمل اوتو رايد بشكل مستمر دون توقف", "Required for Auto Ride to work continuously without stopping.")) {
                 PermissionStatusRow(Icons.Default.Lock, t("الظهور فوق التطبيقات", "Display Over Apps"), overlayGranted, isArabic, onOverlayFix)
                 PermissionStatusRow(Icons.Default.Person, t("خدمة إمكانية الوصول", "Accessibility Service"), accessibilityGranted, isArabic, onAccessibilityFix)
                 PermissionStatusRow(Icons.Default.Lock, t("إعدادات البطارية (بدون قيود)", "Battery Exemption (Unrestricted)"), batteryGranted, isArabic, onBatteryFix)
@@ -687,7 +706,18 @@ fun AutoRideOptionsScreen(
                 if (com.example.service.DeviceProtectionHelper.hasBrandSpecificOptimization()) {
                     val brand = com.example.service.DeviceProtectionHelper.getDeviceBrand()
                     val brandTitle = com.example.service.DeviceProtectionHelper.getBrandProtectionTitle(brand, isArabic)
-                    PermissionStatusRow(Icons.Default.Settings, brandTitle, batteryGranted, isArabic, onBrandFix)
+                    ActionSettingsRow(
+                        icon = Icons.Default.Settings,
+                        title = brandTitle,
+                        actionLabel = if (isArabic) "فتح" else "Open",
+                        onClick = {
+                            if (com.example.service.DeviceProtectionHelper.isHuaweiOrHonor()) {
+                                showHuaweiGuideDialog = true
+                            } else {
+                                onBrandFix()
+                            }
+                        }
+                    )
                 }
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
@@ -737,6 +767,49 @@ private fun PermissionStatusRow(
             },
             color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.background(if (granted) Success else Danger, RoundedCornerShape(10.dp)).padding(horizontal = 13.dp, vertical = 8.dp))
+    }
+}
+
+@Composable
+private fun ActionSettingsRow(
+    icon: ImageVector,
+    title: String,
+    actionLabel: String,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = Gold, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.width(13.dp))
+        Text(
+            title,
+            color = Color.White,
+            fontSize = 15.sp,
+            modifier = Modifier.weight(1f),
+            fontWeight = FontWeight.Medium
+        )
+        Button(
+            onClick = onClick,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = CardRaised,
+                contentColor = Gold
+            ),
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+        ) {
+            Text(
+                text = actionLabel,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }
 
@@ -839,7 +912,9 @@ fun AutoRideProfileScreen(
             SectionCard(t("معلومات الحساب", "Account Information"), "") {
                 ProfileValueRow(t("معرف الحساب", "Account ID"), accountId.ifBlank { "—" })
                 ProfileValueRow(t("رقم الهاتف", "Phone Number"), phone.ifBlank { "—" })
-                ProfileValueRow(t("البريد الإلكتروني", "Email Address"), email.ifBlank { "—" })
+                if (email.isNotBlank() && !email.endsWith("@autoride.app")) {
+                    ProfileValueRow(t("البريد الإلكتروني", "Email Address"), email)
+                }
             }
         }
         item {
@@ -848,7 +923,7 @@ fun AutoRideProfileScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("♛", color = Gold, fontSize = 24.sp)
                         Spacer(Modifier.width(8.dp))
-                        Text(t("اشتراك Auto Ride", "Auto Ride Subscription"), color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(t("اشتراك اوتو رايد", "Auto Ride Subscription"), color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         Text(subscriptionStatus.name.lowercase().replaceFirstChar { it.uppercase() }, color = Color.White, fontSize = 11.sp,
                             modifier = Modifier.background(if (subscriptionStatus == SubscriptionStatus.ACTIVE) Success else Danger, RoundedCornerShape(9.dp)).padding(horizontal = 9.dp, vertical = 5.dp))
                     }
@@ -880,7 +955,7 @@ fun AutoRideProfileScreen(
         AlertDialog(
             onDismissRequest = { confirmLogout = false },
             containerColor = CardDark,
-            title = { Text(t("تسجيل الخروج من Auto Ride؟", "Log out of Auto Ride?"), color = Color.White) },
+            title = { Text(t("تسجيل الخروج من اوتو رايد؟", "Log out of Auto Ride?"), color = Color.White) },
             confirmButton = { TextButton(onClick = { confirmLogout = false; onLogoutConfirmed() }) { Text(t("تسجيل الخروج", "Log out"), color = Danger) } },
             dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text(t("إلغاء", "Cancel"), color = Color.White) } }
         )
@@ -896,3 +971,234 @@ private fun ProfileValueRow(label: String, value: String) {
         }
     }
 }
+
+@Composable
+fun HuaweiAppLaunchGuideDialog(
+    isArabic: Boolean,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onConfirmConfigured: () -> Unit = {}
+) {
+    fun t(ar: String, en: String) = if (isArabic) ar else en
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1E1B18),
+        shape = RoundedCornerShape(24.dp),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier.size(36.dp).background(Gold.copy(alpha = 0.2f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = null, tint = Gold, modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = t("إعدادات التشغيل والحماية (هواوي / هونر)", "App Launch & Protection (Huawei / Honor)"),
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = t(
+                        "لضمان بقاء اوتو رايد يعمل باستمرار في الخلفية دون أن يوقفه نظام الهاتف، اضبط الإعدادات التالية في شاشة النظام:",
+                        "To prevent EMUI / MagicOS from stopping Auto Ride in the background, configure these settings in the system screen:"
+                    ),
+                    color = Muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+
+                // Step 1: Manage Automatically OFF
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = CardDark),
+                    border = BorderStroke(1.dp, Color(0xFF3F3B35)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = t("1. إيقاف «إدارة تلقائية»", "1. Turn OFF «Manage Automatically»"),
+                            color = Gold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF282520), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(t("إدارة تلقائية", "Manage automatically"), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(t("تقييد التشغيل غير الضروري لتوفير الطاقة", "Restrict unnecessary operations to save power"), color = Muted, fontSize = 10.5.sp)
+                            }
+                            // Visual Switch OFF
+                            Box(
+                                modifier = Modifier
+                                    .width(42.dp)
+                                    .height(24.dp)
+                                    .background(Color(0xFF555048), RoundedCornerShape(12.dp))
+                                    .padding(2.dp),
+                                contentAlignment = if (isArabic) Alignment.CenterEnd else Alignment.CenterStart
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .background(Color.White, CircleShape)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Step 2: Manage Manually (all 3 ON)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = CardDark),
+                    border = BorderStroke(1.dp, Color(0xFF3F3B35)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = t("2. تفعيل خيارات «إدارة يدوية» الثلاثة", "2. Turn ON all 3 «Manage Manually» toggles"),
+                            color = Gold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        val manualItems = listOf(
+                            Pair(t("التشغيل التلقائي", "Auto-launch"), t("عند تشغيل الجهاز أو في الخلفية", "At startup or in background")),
+                            Pair(t("التشغيل الثانوي", "Secondary launch"), t("إمكانية تشغيل تطبيق بواسطة تطبيقات أخرى", "Can be started by other apps")),
+                            Pair(t("التشغيل في الخلفية", "Run in background"), t("السماح للتطبيقات بالعمل في الخلفية باستمرار", "Allow apps to run in background"))
+                        )
+
+                        manualItems.forEach { (title, subtitle) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF282520), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(title, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                    Text(subtitle, color = Muted, fontSize = 10.sp)
+                                }
+                                // Visual Switch ON (Blue active switch)
+                                Box(
+                                    modifier = Modifier
+                                        .width(42.dp)
+                                        .height(24.dp)
+                                        .background(Color(0xFF2196F3), RoundedCornerShape(12.dp))
+                                        .padding(2.dp),
+                                    contentAlignment = if (isArabic) Alignment.CenterStart else Alignment.CenterEnd
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .background(Color.White, CircleShape)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step 3: RAM lock tip
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = CardDark),
+                    border = BorderStroke(1.dp, Color(0xFF3F3B35)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.size(32.dp).background(Color(0xFF352F24), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = Gold, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = t("3. قفل التطبيق في قائمة التطبيقات الحديثة", "3. Lock App in Recent Apps"),
+                                color = Gold,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = t(
+                                    "اسحب نافذة اوتو رايد للأسفل في قائمة التطبيقات واضغط على أيقونة القفل لمنع إغلاقه عند تنظيف الرام.",
+                                    "Swipe down on Auto Ride in Recent Apps and tap the lock icon to keep it in memory."
+                                ),
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onOpenSettings,
+                    colors = ButtonDefaults.buttonColors(containerColor = Gold),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = null, tint = Color(0xFF1E1708), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = t("فتح إعدادات التشغيل الآن", "Open Launch Settings Now"),
+                        color = Color(0xFF1E1708),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+                Button(
+                    onClick = onConfirmConfigured,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = t("تم الضبط (تأكيد التفعيل)", "Confirmed (Mark as Done)"),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = t("إغلاق", "Close"), color = Muted, fontSize = 13.sp)
+            }
+        }
+    )
+}
+

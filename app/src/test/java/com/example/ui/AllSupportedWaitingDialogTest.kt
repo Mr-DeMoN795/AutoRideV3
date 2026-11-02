@@ -25,7 +25,7 @@ class AllSupportedWaitingDialogTest {
         val jeeny = allSupportedWaitingCopy(true, AcceptedTaxiProvider.JEENY)
         val petra = allSupportedWaitingCopy(true, AcceptedTaxiProvider.PETRA)
 
-        assertEquals("أوتو رايد في وضع الانتظار", jeeny.title)
+        assertEquals("اوتو رايد في وضع الانتظار", jeeny.title)
         assertEquals("تم قبول طلب من:", jeeny.acceptedFrom)
         assertEquals("جيني", jeeny.providerName)
         assertEquals("بترا رايد", petra.providerName)

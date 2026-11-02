@@ -1,19 +1,19 @@
 <resources>
-    <string name="app_name">أوتو رايد</string>
+    <string name="app_name">اوتو رايد</string>
     <string name="accessibility_service_description">هذا التطبيق يسهل عليك النقر التلقائي على الشاشة للقيام بالمهام المتكررة والألعاب دون عناء.</string>
     <string name="device_verification_retry">إعادة محاولة التحقق</string>
     <!-- CliQ (Jordan-only manual payment) details dialog -->
-    <string name="notification_title_active">أوتو رايد نشط</string>
-    <string name="notification_text_active">تطبيق أوتو رايد يبحث عن طلبات مطابقة لشروطك.</string>
+    <string name="notification_title_active">اوتو رايد نشط</string>
+    <string name="notification_text_active">تطبيق اوتو رايد يبحث عن طلبات مطابقة لشروطك.</string>
     <string name="taxi_app_all_supported">جميع تطبيقات التكسي</string>
-    <string name="ride_hold_title">أوتو رايد في وضع الانتظار</string>
+    <string name="ride_hold_title">اوتو رايد في وضع الانتظار</string>
     <string name="ride_hold_accepted_from">تم قبول طلب من:</string>
     <string name="ride_hold_message">لن يتم قبول أي طلب آخر حتى تنهي الرحلة الحالية.</string>
     <string name="ride_hold_complete">إكمال</string>
     <string name="taxi_app_jeeny">جيني</string>
     <string name="taxi_app_petra_ride">بترا رايد</string>
     <!-- ALL_SUPPORTED active-order manual pause popup -->
-    <string name="active_order_pause_title">أوتو رايد في وضع الانتظار</string>
+    <string name="active_order_pause_title">اوتو رايد في وضع الانتظار</string>
     <string name="active_order_pause_accepted_from">تم قبول طلب من:</string>
     <string name="active_order_pause_message">لن يتم قبول أي طلب آخر حتى تنتهي الرحلة الحالية.</string>
     <string name="active_order_pause_complete">إكمال</string>

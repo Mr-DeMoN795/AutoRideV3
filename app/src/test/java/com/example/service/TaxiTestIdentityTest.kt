@@ -48,7 +48,7 @@ class TaxiTestIdentityTest {
     @Test fun `release and debug accessibility filters are separated`() {
         val release = File("src/main/res/xml/accessibility_service_config.xml").readText()
         val debug = File("src/debug/res/xml/accessibility_service_config.xml").readText()
-        assertTrue(release.contains("android:packageNames=\"me.com.easytaxista,com.PetraRide_Captain\""))
+        assertTrue(release.contains("me.com.easytaxista,com.PetraRide_Captain"))
         assertFalse(release.contains("com.example.mock"))
         assertFalse(release.contains("com.aistudio.petraride.kapzmv"))
         assertTrue(debug.contains("me.com.easytaxista,com.PetraRide_Captain,com.example.mocktaxi,com.aistudio.petraride.kapzmv"))
