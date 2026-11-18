@@ -128,6 +128,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         when (intent?.action) {
             ACTION_START_OVERLAY -> showOverlay()
             ACTION_STOP_OVERLAY -> fullStopAutoRide()
+            ACTION_CLEAN_PIPELINE -> cleanPipelineAndReset()
         }
         return START_NOT_STICKY
     }
@@ -196,6 +197,199 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
     }
 
+    internal fun handleSettingsBatteryEvent(event: AccessibilityEvent?) {
+        try {
+            if (!DeviceProtectionHelper.isBatteryAutoSelectArmed()) return
+
+            val root = rootInActiveWindow ?: event?.source ?: return
+
+            // 1. Check for system dialog asking "Let app always run in background?" and click Allow
+            checkAndClickBatteryDialog(root)
+
+            // 2. Check for "Unrestricted" / "غير مقيد" radio option on App Battery Usage screen
+            checkAndSelectUnrestrictedOption(root)
+        } catch (_: Throwable) {
+            // Fail-open
+        }
+    }
+
+    private fun checkAndClickBatteryDialog(root: AccessibilityNodeInfo): Boolean {
+        var allowButton: AccessibilityNodeInfo? = null
+        var isBatteryDialog = false
+
+        fun search(node: AccessibilityNodeInfo?) {
+            if (node == null || allowButton != null) return
+            val text = (node.text?.toString() ?: "").trim()
+            val desc = (node.contentDescription?.toString() ?: "").trim()
+            val combined = "$text $desc".lowercase()
+
+            if (combined.contains("always run in background") ||
+                combined.contains("run in background") ||
+                combined.contains("battery") ||
+                combined.contains("الخلفية") ||
+                combined.contains("بطارية") ||
+                combined.contains("توفير الطاقة")
+            ) {
+                isBatteryDialog = true
+            }
+
+            val tLower = text.lowercase()
+            if (tLower == "allow" || tLower == "سماح" || tLower == "السماح") {
+                allowButton = node
+            }
+
+            for (i in 0 until node.childCount) {
+                search(node.getChild(i))
+            }
+        }
+
+        search(root)
+
+        val target = allowButton
+        if (target != null && isBatteryDialog) {
+            val clicked = if (target.isClickable) {
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } else {
+                target.parent?.takeIf { it.isClickable }?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
+            }
+            if (clicked) {
+                Log.d("ProductShellService", "Battery dialog 'Allow' clicked automatically")
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun checkAndSelectUnrestrictedOption(root: AccessibilityNodeInfo): Boolean {
+        var unrestrictedNode: AccessibilityNodeInfo? = null
+        var isAlreadySelected = false
+
+        fun search(node: AccessibilityNodeInfo?) {
+            if (node == null || unrestrictedNode != null) return
+            val text = (node.text?.toString() ?: "").trim()
+            val desc = (node.contentDescription?.toString() ?: "").trim()
+            val textLower = text.lowercase()
+            val descLower = desc.lowercase()
+
+            val isUnrestrictedText = (textLower.contains("unrestricted") ||
+                    textLower.contains("غير مقيد") ||
+                    textLower.contains("غير مقيّد") ||
+                    textLower.contains("بدون قيود") ||
+                    textLower.contains("بلا قيود") ||
+                    descLower.contains("unrestricted") ||
+                    descLower.contains("غير مقيد") ||
+                    descLower.contains("غير مقيّد") ||
+                    descLower.contains("بدون قيود") ||
+                    descLower.contains("بلا قيود")) &&
+                    !textLower.startsWith("restricted") &&
+                    !descLower.startsWith("restricted")
+
+            if (isUnrestrictedText) {
+                unrestrictedNode = node
+                if (node.isChecked) {
+                    isAlreadySelected = true
+                } else {
+                    val p = node.parent
+                    if (p != null) {
+                        if (p.isChecked) {
+                            isAlreadySelected = true
+                        } else {
+                            for (i in 0 until p.childCount) {
+                                val sibling = p.getChild(i)
+                                if (sibling != null && sibling.isChecked) {
+                                    isAlreadySelected = true
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                return
+            }
+
+            for (i in 0 until node.childCount) {
+                search(node.getChild(i))
+            }
+        }
+
+        search(root)
+
+        val node = unrestrictedNode ?: return false
+
+        if (isAlreadySelected) {
+            DeviceProtectionHelper.disarmBatteryAutoSelect()
+            return true
+        }
+
+        var clicked = false
+
+        // 1. Sibling or child RadioButton
+        val parent = node.parent
+        if (parent != null) {
+            for (i in 0 until parent.childCount) {
+                val child = parent.getChild(i) ?: continue
+                if (child.isCheckable || child.className == "android.widget.RadioButton") {
+                    if (child.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        clicked = true
+                        break
+                    }
+                }
+            }
+        }
+
+        // 2. Directly on the node
+        if (!clicked && node.isClickable) {
+            clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+
+        // 3. Clickable parent
+        if (!clicked) {
+            var curr: AccessibilityNodeInfo? = node.parent
+            var depth = 0
+            while (curr != null && depth < 3) {
+                if (curr.isClickable) {
+                    clicked = curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    break
+                }
+                curr = curr.parent
+                depth++
+            }
+        }
+
+        if (clicked) {
+            DeviceProtectionHelper.disarmBatteryAutoSelect()
+            Log.d("ProductShellService", "Unrestricted battery mode clicked successfully")
+
+            val isArabic = try {
+                val prefs = applicationContext.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
+                val defaultLang = if ((applicationContext.resources.configuration.locales.get(0)?.language ?: java.util.Locale.getDefault().language).startsWith("ar")) "ar" else "en"
+                (prefs.getString("app_lang", defaultLang) ?: defaultLang) == "ar"
+            } catch (_: Throwable) { false }
+
+            val msg = if (isArabic) {
+                "✓ تم تفعيل وضع البطارية (غير مقيد) لـ Auto Ride بنجاح"
+            } else {
+                "✓ 'Unrestricted' battery mode enabled for Auto Ride"
+            }
+
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try {
+                    android.widget.Toast.makeText(applicationContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+                } catch (_: Throwable) {}
+            }
+
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                try {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                } catch (_: Throwable) {}
+            }, 800L)
+
+            return true
+        }
+
+        return false
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
             val nowMs = SystemClock.elapsedRealtime()
@@ -208,6 +402,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
             val rawPackage = event?.packageName?.toString()
             if (rawPackage == "com.huawei.systemmanager" || rawPackage == "com.hihonor.systemmanager") {
                 inspectHuaweiAppLaunchEvent(event)
+                return
+            }
+            if (rawPackage == "com.android.settings" || rawPackage == "com.google.android.settings" ||
+                rawPackage == "com.samsung.android.lool" || rawPackage == "com.samsung.android.sm" ||
+                rawPackage == "com.miui.securitycenter" || rawPackage == "com.coloros.safecenter") {
+                handleSettingsBatteryEvent(event)
                 return
             }
             val provider = TaxiTestIdentity.resolveProvider(rawPackage) ?: return
@@ -1665,18 +1865,28 @@ class ProductShellAccessibilityService : AccessibilityService() {
     ): JeenyScanResult? {
         val hasBlockedLocations = settings.blockedLocations.any { it.isNotBlank() }
 
+        var fallbackProbeResult: JeenyScanResult? = null
+
         // A. event.source fast candidate
         val source = getSource()
         if (source != null && TaxiTestIdentity.packageName(source.packageName?.toString()) == JEENY_PACKAGE) {
             val probeResult = scanJeeny(source, settings, MAX_JEENY_SOURCE_VISITED_NODES, getChildren, getParent)
             if (probeResult != null) {
-                if (probeResult.blocked) {
-                    return probeResult
+                val needsRejectFallback = settings.rejectNonMatching &&
+                    OrderMatcher.canEvaluate(probeResult.order, settings) &&
+                    !OrderMatcher.matches(probeResult.order, settings) &&
+                    probeResult.rejectNode == null
+                if (needsRejectFallback) {
+                    fallbackProbeResult = probeResult
+                } else {
+                    if (probeResult.blocked) {
+                        return probeResult
+                    }
+                    if (!hasBlockedLocations || probeResult.hasCompleteLocationAnchors) {
+                        return probeResult
+                    }
                 }
-                if (!hasBlockedLocations) {
-                    return probeResult
-                }
-                // If blocked locations are configured, do not treat blocked=false from an incomplete source probe as final.
+                // If blocked locations are configured without complete anchors or reject wasn't found inside event.source, inspect full root.
             }
         }
 
@@ -1711,7 +1921,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             }
         }
 
-        return null
+        return fallbackProbeResult
     }
 
     internal fun scanJeeny(
@@ -1877,6 +2087,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
                             if (parsed != null && verifyBounds() && !isInsideJeenyHeaderScope(node, getParent)) {
                                 directPriceCandidate = node
                                 directPriceMinorUnits = parsed
+                                if (priceCandidate == null) {
+                                    priceCandidate = node
+                                    priceMinorUnits = parsed
+                                }
                             }
                         }
                     }
@@ -1899,9 +2113,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     priceNode = if (priceRequired) priceCandidate else null,
                     priceRequired = priceRequired,
                     pickupAnchor = pickupAnchorCandidate,
-                    destinationAnchor = destinationAnchorCandidate
+                    destinationAnchor = destinationAnchorCandidate,
+                    getParent = getParent
                 )
-                val validated = validateRejectCandidate(rejectCandidate, container)
+                val validated = validateRejectCandidate(rejectCandidate, container, getParent = getParent)
                 if (validated != null) {
                     rejectValid = true
                 } else {
@@ -1932,6 +2147,32 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         rejectFound = rejectValid
                     )
                 ) {
+                    if (rejectCandidate == null && acceptCandidate != null) {
+                        val acceptParent = getParent(acceptCandidate)
+                        if (acceptParent != null) {
+                            var checkedSiblings = 0
+                            for (queued in pending) {
+                                if (checkedSiblings >= 8) break
+                                if (getParent(queued) != acceptParent) continue
+                                checkedSiblings++
+                                if (!isUsableJeenyNode(queued)) continue
+                                val qText = queued.text?.toString()?.trim()
+                                val qDesc = queued.contentDescription?.toString()?.trim()
+                                val qSignal = OfferSignalResolver.resolve(queued.viewIdResourceName, qText, qDesc)
+                                if (qSignal == OfferSignal.REJECT ||
+                                    (!qText.isNullOrEmpty() && isJeenyRejectLabel(qText)) ||
+                                    (!qDesc.isNullOrEmpty() && isJeenyRejectLabel(qDesc))
+                                ) {
+                                    queued.getBoundsInScreen(boundsRect)
+                                    if (!boundsRect.isEmpty) {
+                                        approvedNodes.add(queued)
+                                        rejectCandidate = queued
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
                     break
                 }
             }
@@ -1983,6 +2224,16 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 priceMinorUnits = priceMinorUnits
             )
         ) {
+            val diagCandidates = if (acceptCandidate != null) {
+                JeenyRejectCandidateResolver.collectTopCardDiagnosticCandidates(
+                    approvedNodes = approvedNodes,
+                    acceptNode = acceptCandidate,
+                    etaNode = etaCandidate,
+                    getParent = getParent
+                )
+            } else {
+                emptyList()
+            }
             LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
@@ -1994,7 +2245,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     etaMinutes = etaMinutes,
                     containerFound = provisionalOrderContainerFound,
                     paymentMethod = paymentMethod.value,
-                    priceSource = priceSource
+                    priceSource = priceSource,
+                    topCardCandidates = diagCandidates
                 )
             )
             return null
@@ -2013,6 +2265,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
             destinationAnchor = destinationAnchorCandidate,
             getParent = getParent
         ) ?: run {
+            val diagCandidates = JeenyRejectCandidateResolver.collectTopCardDiagnosticCandidates(
+                approvedNodes = approvedNodes,
+                acceptNode = acceptNode,
+                etaNode = etaNode,
+                getParent = getParent
+            )
             LastTaxiScanDiagnostics.recordIfMeaningful(
                 TaxiScanDiagnosticFactory.failedScan(
                     provider = TaxiDiagnosticProvider.JEENY,
@@ -2024,14 +2282,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     etaMinutes = etaMinutes,
                     containerFound = false,
                     paymentMethod = paymentMethod.value,
-                    priceSource = priceSource
+                    priceSource = priceSource,
+                    topCardCandidates = diagCandidates
                 )
             )
             return null
         }
-
-        val validatedRejectNode = validateRejectCandidate(rejectCandidate, orderContainer, getParent = getParent)
-        val rejectAvailable = validatedRejectNode != null
 
         var blockedMatch: BlockedLocationMatch? = null
         if (hasBlockedLocations && candidateTextNodes != null) {
@@ -2041,6 +2297,39 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 getParent = getParent
             )
             blockedMatch = findBlockedLocationMatch(relevantTextNodes, settings.blockedLocations)
+        }
+
+        var validatedRejectNode = validateRejectCandidate(rejectCandidate, orderContainer, getParent = getParent)
+        var finalOrderContainer = orderContainer
+        var allowStructuralCloseReject = false
+        if (validatedRejectNode == null) {
+            val resolvedReject = JeenyRejectCandidateResolver.resolveForOrderCard(
+                scanRoot = root,
+                approvedNodes = approvedNodes,
+                orderContainer = orderContainer,
+                acceptNode = acceptNode,
+                etaNode = etaNode,
+                priceNode = priceCandidate,
+                pickupAnchor = pickupAnchorCandidate,
+                destinationAnchor = destinationAnchorCandidate,
+                getParent = getParent
+            )
+            if (resolvedReject != null) {
+                validatedRejectNode = resolvedReject.node
+                finalOrderContainer = resolvedReject.container
+                allowStructuralCloseReject = resolvedReject.isStructuralClose
+            }
+        }
+        val rejectAvailable = validatedRejectNode != null
+        val topCardCandidates = if (!rejectAvailable || settings.rejectNonMatching) {
+            JeenyRejectCandidateResolver.collectTopCardDiagnosticCandidates(
+                approvedNodes = approvedNodes,
+                acceptNode = acceptNode,
+                etaNode = etaNode,
+                getParent = getParent
+            )
+        } else {
+            emptyList()
         }
 
         val orderSnapshot = OrderSnapshot(
@@ -2059,10 +2348,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
             blockedMatch = blockedMatch,
             acceptNode = acceptNode,
             rejectNode = validatedRejectNode,
-            orderContainer = orderContainer,
+            orderContainer = finalOrderContainer,
             packageName = root.packageName?.toString(),
             paymentMethod = paymentMethod.value,
-            priceSource = priceSource
+            priceSource = priceSource,
+            allowStructuralCloseReject = allowStructuralCloseReject,
+            hasCompleteLocationAnchors = pickupAnchorCandidate != null && destinationAnchorCandidate != null,
+            topCardCandidates = topCardCandidates
         )
     }
 
@@ -2189,6 +2481,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
             automationPrefs.unregisterOnSharedPreferenceChangeListener(prefChangeListener)
         }
         if (::overlayController.isInitialized) overlayController.removeWindows()
+        stopProtectionWatchdog()
         isOverlayActive = false
         isServiceRunning = false
         super.onDestroy()
@@ -2229,24 +2522,84 @@ class ProductShellAccessibilityService : AccessibilityService() {
         isOverlayActive = false
         requestKeepAliveStart()
         val bubbleOwned = overlayController.showBubble()
-        if (overlayController.isBubbleAttached()) {
+        if (overlayController.isBubbleAttached() || bubbleOwned) {
             isOverlayActive = true
+            startProtectionWatchdog()
         }
         if (!bubbleOwned) {
             requestKeepAliveStop()
+            isOverlayActive = false
+            stopProtectionWatchdog()
         }
     }
 
     private fun fullStopAutoRide() {
         // Close the automation gate first so no event can enter scanner/action work during teardown.
         isOverlayActive = false
-        clearAllTransientState()
+        stopProtectionWatchdog()
+        cleanPipelineAndReset()
         if (AllSupportedWaitingController.current.isWaiting) {
             AllSupportedWaitingController.clear()
             Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_CLEARED_BY_STOP")
         }
         if (::overlayController.isInitialized) overlayController.removeWindows()
         requestKeepAliveStop()
+    }
+
+    private val protectionWatchdogHandler = Handler(Looper.getMainLooper())
+    private val protectionWatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (isOverlayActive) {
+                val issue = ProtectionHealthMonitor.evaluateCritical(applicationContext)
+                if (issue != null) {
+                    stopAutomationAndAlert(issue)
+                    return
+                }
+                protectionWatchdogHandler.postDelayed(this, 3500L)
+            }
+        }
+    }
+
+    private fun startProtectionWatchdog() {
+        protectionWatchdogHandler.removeCallbacks(protectionWatchdogRunnable)
+        protectionWatchdogHandler.postDelayed(protectionWatchdogRunnable, 3500L)
+    }
+
+    private fun stopProtectionWatchdog() {
+        protectionWatchdogHandler.removeCallbacks(protectionWatchdogRunnable)
+    }
+
+    internal fun stopAutomationAndAlert(issue: ProtectionIssue) {
+        Log.w("AutoRideWatchdog", "Critical protection lost: ${issue.type}, stopping automation")
+        fullStopAutoRide()
+        SoundHelper.playWarningAlert()
+        try {
+            val intent = Intent(applicationContext, Class.forName("com.example.MainActivity")).apply {
+                action = ACTION_SHOW_PROTECTION_ALERT
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_PROTECTION_ISSUE_TYPE, issue.type.name)
+            }
+            applicationContext.startActivity(intent)
+        } catch (e: Exception) {
+            Log.e("AutoRideWatchdog", "Could not launch MainActivity for protection alert", e)
+        }
+    }
+
+    internal fun cleanPipelineAndReset() {
+        clearAllTransientState()
+        lastConfirmedAcceptOrderKey = null
+        acceptConfirmationCount = 0
+        lastConfirmedPetraOrderKey = null
+        petraAcceptConfirmationCount = 0
+        lastPetraNavigationResult = null
+        lastDirectionsClickResult = null
+        try {
+            SoundHelper.stopAcceptSound()
+        } catch (_: Throwable) {}
+        try {
+            AllSupportedWaitingController.clear()
+        } catch (_: Throwable) {}
+        System.gc()
     }
 
     internal var activeBlockedOrderFingerprint: String? = null
@@ -2292,7 +2645,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 containerFound = true,
                 blocked = result.blocked,
                 paymentMethod = result.paymentMethod,
-                priceSource = result.priceSource
+                priceSource = result.priceSource,
+                topCardCandidates = result.topCardCandidates
             )
         )
         if (result.blockedMatch != null) {
@@ -2342,18 +2696,26 @@ class ProductShellAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (!result.order.rejectAvailable) {
+        if (!result.order.rejectAvailable || result.rejectNode == null) {
+            LastTaxiScanDiagnostics.update { current ->
+                if (current.failureReason == TaxiScanFailureReason.CONDITIONS_NOT_MATCHED) {
+                    current.copy(failureReason = TaxiScanFailureReason.REJECT_NOT_FOUND)
+                } else {
+                    current
+                }
+            }
             return
         }
 
-        val rejectNode = result.rejectNode ?: return
+        val rejectNode = result.rejectNode
 
         executeJeenyAction(
             target = rejectNode,
             actionType = JeenyActionType.REJECT,
             order = result.order,
             orderContainer = result.orderContainer,
-            nowMs = nowMs
+            nowMs = nowMs,
+            allowStructuralCloseTarget = result.allowStructuralCloseReject
         )
     }
 
@@ -2839,7 +3201,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
             try { windows } catch (_: Exception) { null }
         },
         getChildren: ((AccessibilityNodeInfo) -> List<AccessibilityNodeInfo>)? = null,
-        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent }
+        getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
+        dispatchGestureRetry: (AccessibilityNodeInfo) -> Boolean = { node ->
+            performGestureClick(node, JeenyActionType.ACCEPT)
+        }
     ): PendingAcceptOutcome? {
         val pending = pendingJeenyAction ?: return null
         if (pending.actionType != JeenyActionType.ACCEPT) {
@@ -2869,6 +3234,17 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     processJeenyScanResult(orderScan, settings, nowMs)
                     return PendingAcceptOutcome.NEW_OFFER_PROCESSED
                 } else {
+                    if (pending.dispatchedViaNodeClick &&
+                        !pending.gestureRetryDispatched &&
+                        elapsed >= JEENY_ACCEPT_GESTURE_RETRY_DELAY_MS
+                    ) {
+                        if (dispatchGestureRetry(orderScan.acceptNode)) {
+                            pendingJeenyAction = pending.copy(gestureRetryDispatched = true)
+                            LastTaxiScanDiagnostics.update {
+                                it.copy(gestureClick = ClickDiagnosticResult.SUCCESS)
+                            }
+                        }
+                    }
                     return PendingAcceptOutcome.SAME_OFFER_RETAINED
                 }
             } else {
@@ -2941,14 +3317,20 @@ class ProductShellAccessibilityService : AccessibilityService() {
         return false
     }
 
-    internal fun onActionDispatched(actionType: JeenyActionType, order: OrderSnapshot, nowMs: Long) {
+    internal fun onActionDispatched(
+        actionType: JeenyActionType,
+        order: OrderSnapshot,
+        nowMs: Long,
+        dispatchedViaNodeClick: Boolean = false
+    ) {
         if (actionType == JeenyActionType.ACCEPT) {
             cancelPostAcceptCallbacks()
             val orderFingerprint = buildJeenyOrderFingerprint(order)
             pendingJeenyAction = PendingJeenyAction(
                 actionType = actionType,
                 orderFingerprint = orderFingerprint,
-                dispatchedAtMs = nowMs
+                dispatchedAtMs = nowMs,
+                dispatchedViaNodeClick = dispatchedViaNodeClick
             )
         }
     }
@@ -2956,10 +3338,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal fun performGestureClick(
         target: AccessibilityNodeInfo,
         actionType: JeenyActionType,
+        allowStructuralCloseTarget: Boolean = false,
         dispatch: (GestureDescription) -> Boolean = { gesture -> dispatchGesture(gesture, null, null) }
     ): Boolean {
         val bounds = Rect()
-        if (!isTargetValidForAction(target, actionType, bounds)) {
+        if (!isTargetValidForAction(target, actionType, bounds, allowStructuralCloseTarget)) {
             return false
         }
 
@@ -2993,7 +3376,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         nowMs: Long = SystemClock.elapsedRealtime(),
         performNodeClick: (AccessibilityNodeInfo) -> Boolean = { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) },
         getParent: (AccessibilityNodeInfo) -> AccessibilityNodeInfo? = { it.parent },
-        dispatchGestureAction: (AccessibilityNodeInfo, JeenyActionType) -> Boolean = { node, type -> performGestureClick(node, type) }
+        dispatchGestureAction: ((AccessibilityNodeInfo, JeenyActionType) -> Boolean)? = null,
+        allowStructuralCloseTarget: Boolean = false
     ): ActionDispatchResult {
         if (AllSupportedWaitingController.current.isWaiting) return ActionDispatchResult.FAILED
         if (target == null || !isDescendantOf(target, orderContainer, getParent)) {
@@ -3002,7 +3386,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         }
 
         val bounds = Rect()
-        val targetValidForAction = isTargetValidForAction(target, actionType, bounds)
+        val targetValidForAction = isTargetValidForAction(target, actionType, bounds, allowStructuralCloseTarget)
         LastTaxiScanDiagnostics.update {
             it.copy(
                 targetVisible = target.isVisibleToUser,
@@ -3034,14 +3418,33 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (performNodeClick(validTarget)) {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
-            onActionDispatched(actionType, order, nowMs)
-            LastTaxiScanDiagnostics.update {
-                it.copy(
+            onActionDispatched(actionType, order, nowMs, dispatchedViaNodeClick = true)
+            LastTaxiScanDiagnostics.record(
+                LastTaxiScanDiagnostic(
+                    provider = TaxiDiagnosticProvider.JEENY,
+                    packageName = validTarget.packageName?.toString() ?: JEENY_PACKAGE,
+                    scanStatus = DiagnosticStatus.COMPLETE,
+                    acceptStatus = if (actionType == JeenyActionType.ACCEPT) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
+                    rejectStatus = if (actionType == JeenyActionType.REJECT) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
+                    priceFound = order.priceMinorUnits != null,
+                    priceMinorUnits = order.priceMinorUnits,
+                    etaFound = order.etaMinutes != null,
+                    etaMinutes = order.etaMinutes,
+                    paymentMethod = PaymentMethodDiagnostic.NOT_FOUND,
+                    orderContainerStatus = EvidenceStatus.FOUND,
+                    packageGate = RuleDiagnosticResult.PASS,
+                    priceCondition = RuleDiagnosticResult.PASS,
+                    etaCondition = RuleDiagnosticResult.PASS,
+                    blockedLocationCheck = RuleDiagnosticResult.PASS,
+                    matcherResult = RuleDiagnosticResult.PASS,
+                    targetVisible = validTarget.isVisibleToUser,
+                    targetEnabled = validTarget.isEnabled,
+                    targetBoundsValid = bounds.width() > 0 && bounds.height() > 0,
                     directClick = ClickDiagnosticResult.SUCCESS,
                     finalAction = if (actionType == JeenyActionType.ACCEPT) FinalTaxiActionDiagnostic.ACCEPT else FinalTaxiActionDiagnostic.REJECT,
                     failureReason = TaxiScanFailureReason.NONE
                 )
-            }
+            )
             return ActionDispatchResult.DIRECT_NODE
         }
         LastTaxiScanDiagnostics.update { it.copy(directClick = ClickDiagnosticResult.FAILED) }
@@ -3051,30 +3454,73 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (ancestor != null && performNodeClick(ancestor)) {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
-            onActionDispatched(actionType, order, nowMs)
-            LastTaxiScanDiagnostics.update {
-                it.copy(
+            onActionDispatched(actionType, order, nowMs, dispatchedViaNodeClick = true)
+            LastTaxiScanDiagnostics.record(
+                LastTaxiScanDiagnostic(
+                    provider = TaxiDiagnosticProvider.JEENY,
+                    packageName = validTarget.packageName?.toString() ?: JEENY_PACKAGE,
+                    scanStatus = DiagnosticStatus.COMPLETE,
+                    acceptStatus = if (actionType == JeenyActionType.ACCEPT) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
+                    rejectStatus = if (actionType == JeenyActionType.REJECT) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
+                    priceFound = order.priceMinorUnits != null,
+                    priceMinorUnits = order.priceMinorUnits,
+                    etaFound = order.etaMinutes != null,
+                    etaMinutes = order.etaMinutes,
+                    paymentMethod = PaymentMethodDiagnostic.NOT_FOUND,
+                    orderContainerStatus = EvidenceStatus.FOUND,
+                    packageGate = RuleDiagnosticResult.PASS,
+                    priceCondition = RuleDiagnosticResult.PASS,
+                    etaCondition = RuleDiagnosticResult.PASS,
+                    blockedLocationCheck = RuleDiagnosticResult.PASS,
+                    matcherResult = RuleDiagnosticResult.PASS,
+                    targetVisible = validTarget.isVisibleToUser,
+                    targetEnabled = validTarget.isEnabled,
+                    targetBoundsValid = bounds.width() > 0 && bounds.height() > 0,
                     ancestorClick = ClickDiagnosticResult.SUCCESS,
                     finalAction = if (actionType == JeenyActionType.ACCEPT) FinalTaxiActionDiagnostic.ACCEPT else FinalTaxiActionDiagnostic.REJECT,
                     failureReason = TaxiScanFailureReason.NONE
                 )
-            }
+            )
             return ActionDispatchResult.CLICKABLE_ANCESTOR
         }
         LastTaxiScanDiagnostics.update { it.copy(ancestorClick = ClickDiagnosticResult.FAILED) }
 
         // 3. Gesture fallback
-        if (dispatchGestureAction(validTarget, actionType)) {
+        val gestureSucceeded = if (dispatchGestureAction != null) {
+            dispatchGestureAction(validTarget, actionType)
+        } else {
+            performGestureClick(validTarget, actionType, allowStructuralCloseTarget = allowStructuralCloseTarget)
+        }
+        if (gestureSucceeded) {
             lastJeenyActionKey = actionKey
             lastJeenyActionAtMs = nowMs
             onActionDispatched(actionType, order, nowMs)
-            LastTaxiScanDiagnostics.update {
-                it.copy(
+            LastTaxiScanDiagnostics.record(
+                LastTaxiScanDiagnostic(
+                    provider = TaxiDiagnosticProvider.JEENY,
+                    packageName = validTarget.packageName?.toString() ?: JEENY_PACKAGE,
+                    scanStatus = DiagnosticStatus.COMPLETE,
+                    acceptStatus = if (actionType == JeenyActionType.ACCEPT) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
+                    rejectStatus = if (actionType == JeenyActionType.REJECT) EvidenceStatus.FOUND else EvidenceStatus.NOT_FOUND,
+                    priceFound = order.priceMinorUnits != null,
+                    priceMinorUnits = order.priceMinorUnits,
+                    etaFound = order.etaMinutes != null,
+                    etaMinutes = order.etaMinutes,
+                    paymentMethod = PaymentMethodDiagnostic.NOT_FOUND,
+                    orderContainerStatus = EvidenceStatus.FOUND,
+                    packageGate = RuleDiagnosticResult.PASS,
+                    priceCondition = RuleDiagnosticResult.PASS,
+                    etaCondition = RuleDiagnosticResult.PASS,
+                    blockedLocationCheck = RuleDiagnosticResult.PASS,
+                    matcherResult = RuleDiagnosticResult.PASS,
+                    targetVisible = validTarget.isVisibleToUser,
+                    targetEnabled = validTarget.isEnabled,
+                    targetBoundsValid = bounds.width() > 0 && bounds.height() > 0,
                     gestureClick = ClickDiagnosticResult.SUCCESS,
                     finalAction = if (actionType == JeenyActionType.ACCEPT) FinalTaxiActionDiagnostic.ACCEPT else FinalTaxiActionDiagnostic.REJECT,
                     failureReason = TaxiScanFailureReason.NONE
                 )
-            }
+            )
             return ActionDispatchResult.GESTURE_DISPATCHED
         }
 
@@ -3128,7 +3574,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
     internal data class PendingJeenyAction(
         val actionType: JeenyActionType,
         val orderFingerprint: String,
-        val dispatchedAtMs: Long
+        val dispatchedAtMs: Long,
+        val dispatchedViaNodeClick: Boolean = false,
+        val gestureRetryDispatched: Boolean = false
     ) {
         val orderKey: String get() = orderFingerprint
     }
@@ -3181,7 +3629,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
         val orderContainer: AccessibilityNodeInfo,
         val packageName: String? = null,
         val paymentMethod: PaymentMethodDiagnostic = PaymentMethodDiagnostic.NOT_FOUND,
-        val priceSource: PriceSourceDiagnostic = PriceSourceDiagnostic.NOT_FOUND
+        val priceSource: PriceSourceDiagnostic = PriceSourceDiagnostic.NOT_FOUND,
+        val allowStructuralCloseReject: Boolean = false,
+        val hasCompleteLocationAnchors: Boolean = false,
+        val topCardCandidates: List<String> = emptyList()
     ) {
         val blocked: Boolean get() = blockedMatch != null
     }
@@ -3236,6 +3687,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        const val ACTION_SHOW_PROTECTION_ALERT = "com.example.ACTION_SHOW_PROTECTION_ALERT"
+        const val EXTRA_PROTECTION_ISSUE_TYPE = "extra_protection_issue_type"
+
         private const val ALL_SUPPORTED_WAIT_TAG = "ALL_SUPPORTED_WAIT"
         private const val PREFS_NAME = "taxi_clicker_prefs"
 
@@ -3243,7 +3697,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val PETRA_PACKAGE = "com.PetraRide_Captain"
 
         const val MAX_JEENY_SOURCE_VISITED_NODES = 128
-        const val MAX_JEENY_VISITED_NODES = 256
+        const val MAX_JEENY_VISITED_NODES = 384
         const val MAX_JEENY_FARE_SCOPE_EXPANSIONS = 2
         const val MAX_JEENY_FALLBACK_WINDOWS = 8
         const val MAX_ORDER_ANCESTOR_DEPTH = 12
@@ -3254,6 +3708,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         const val ACTION_TYPE_ACCEPT = "ACCEPT"
         const val ACTION_TYPE_REJECT = "REJECT"
         const val JEENY_DUPLICATE_ACTION_WINDOW_MS = 750L
+        const val JEENY_ACCEPT_GESTURE_RETRY_DELAY_MS = 200L
         const val POST_ACCEPT_CONFIRMATION_WINDOW_MS = 3000L
         const val POST_ACCEPT_SOUND_DELAY_MS = 2000L
         const val POST_ACCEPT_DIRECTIONS_DELAY_MS = 3000L
@@ -3697,7 +4152,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         internal fun isTargetValidForAction(
             target: AccessibilityNodeInfo?,
             actionType: JeenyActionType,
-            boundsOut: Rect? = null
+            boundsOut: Rect? = null,
+            allowStructuralCloseTarget: Boolean = false
         ): Boolean {
             if (target == null) return false
             if (TaxiTestIdentity.packageName(target.packageName?.toString()) != JEENY_PACKAGE) return false
@@ -3718,9 +4174,22 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         OfferSignalResolver.resolve(target.viewIdResourceName, text, desc) == OfferSignal.ACCEPT
                 }
                 JeenyActionType.REJECT -> {
-                    (!text.isNullOrEmpty() && isJeenyRejectLabel(text)) ||
+                    val isExplicit = (!text.isNullOrEmpty() && isJeenyRejectLabel(text)) ||
                         (!desc.isNullOrEmpty() && isJeenyRejectLabel(desc)) ||
-                        OfferSignalResolver.resolve(target.viewIdResourceName, text, desc) == OfferSignal.REJECT
+                        OfferSignalResolver.resolve(target.viewIdResourceName, text, desc) == OfferSignal.REJECT ||
+                        JeenyRejectCandidateResolver.hasExplicitCloseSignal(target)
+                    if (isExplicit) {
+                        true
+                    } else if (allowStructuralCloseTarget) {
+                        val isAccept = (!text.isNullOrEmpty() && isJeenyAcceptLabel(text)) ||
+                            (!desc.isNullOrEmpty() && isJeenyAcceptLabel(desc)) ||
+                            OfferSignalResolver.resolve(target.viewIdResourceName, text, desc) == OfferSignal.ACCEPT
+                        !isAccept &&
+                            !isInsideJeenyHeaderScope(target) &&
+                            JeenyRejectCandidateResolver.isCompactUnlabeledCloseNode(target, bounds)
+                    } else {
+                        false
+                    }
                 }
             }
         }
@@ -3778,12 +4247,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
                     current.isClickable
                 ) {
                     current.getBoundsInScreen(bounds)
-                    if (!bounds.isEmpty && bounds.width() > 0 && bounds.height() > 0) {
-                        if (isDescendantOf(current, orderContainer, getParent) &&
-                            isDescendantOf(target, current, getParent)
-                        ) {
-                            return current
-                        }
+                    if (!bounds.isEmpty && bounds.width() > 0 && bounds.height() > 0 &&
+                        isDescendantOf(current, orderContainer, getParent)
+                    ) {
+                        return current
                     }
                 }
                 current = getParent(current)
@@ -3826,7 +4293,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
         internal fun createTapGesture(
             centerX: Float,
             centerY: Float,
-            durationMs: Long = 5L
+            durationMs: Long = 20L
         ): GestureDescription {
             val path = Path().apply {
                 moveTo(centerX, centerY)
@@ -4209,9 +4676,10 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         const val ACTION_START_OVERLAY = "com.example.action.START_OVERLAY"
         const val ACTION_STOP_OVERLAY = "com.example.action.STOP_OVERLAY"
+        const val ACTION_CLEAN_PIPELINE = "com.example.action.CLEAN_PIPELINE"
 
         var isServiceRunning: Boolean = false
-            private set
+            internal set
 
         val isOverlayActiveFlow = MutableStateFlow(false)
 

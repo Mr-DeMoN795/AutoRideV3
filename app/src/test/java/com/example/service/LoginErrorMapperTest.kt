@@ -40,7 +40,7 @@ import org.robolectric.annotation.Config
  *      simulated-login fallback has been removed.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class LoginErrorMapperTest {
 
     // ------------------------------------------------------------------

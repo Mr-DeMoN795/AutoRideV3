@@ -32,7 +32,7 @@ import org.robolectric.annotation.Config
  * test the formatted string output which is the diagnostic payload.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class LoginDiagnosticsTest {
 
     // ------------------------------------------------------------------

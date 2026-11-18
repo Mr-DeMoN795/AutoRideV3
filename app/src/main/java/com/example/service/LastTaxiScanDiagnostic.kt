@@ -77,6 +77,7 @@ data class LastTaxiScanDiagnostic(
     val gestureClick: ClickDiagnosticResult = ClickDiagnosticResult.NOT_TRIED,
     val finalAction: FinalTaxiActionDiagnostic = FinalTaxiActionDiagnostic.NONE,
     val failureReason: TaxiScanFailureReason,
+    val topCardCandidates: List<String> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis()
 )
 
@@ -120,11 +121,14 @@ object LastTaxiScanDiagnostics {
         fun click(value: ClickDiagnosticResult) = value.name.replace('_', ' ')
         val price = diagnostic.priceMinorUnits?.let { String.format(Locale.US, "%.2f JOD", it / 100.0) } ?: "NOT FOUND"
         val eta = diagnostic.etaMinutes?.let { "$it min" } ?: "NOT FOUND"
+        val timeFormat = java.text.SimpleDateFormat("HH:mm:ss Z", Locale.getDefault())
+        val formattedTime = timeFormat.format(java.util.Date(diagnostic.timestampMs))
         return buildString {
             appendLine("AUTO RIDE — LAST TAXI SCAN")
             appendLine()
             appendLine("Provider: ${diagnostic.provider?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "Unknown"}")
             appendLine("Package: ${diagnostic.packageName ?: "Unknown"}")
+            appendLine("Time: $formattedTime")
             appendLine("Scan: ${diagnostic.scanStatus}")
             appendLine()
             appendLine("Accept: ${evidence(diagnostic.acceptStatus)}")
@@ -152,6 +156,13 @@ object LastTaxiScanDiagnostics {
             appendLine()
             appendLine("Final Action: ${diagnostic.finalAction}")
             appendLine("Failure Reason: ${diagnostic.failureReason}")
+            if (diagnostic.topCardCandidates.isNotEmpty()) {
+                appendLine()
+                appendLine("Top Card Candidates:")
+                diagnostic.topCardCandidates.forEach { candidate ->
+                    appendLine("- $candidate")
+                }
+            }
         }.trimEnd()
     }
 }
@@ -216,7 +227,8 @@ object TaxiScanDiagnosticFactory {
         containerFound: Boolean,
         blocked: Boolean,
         paymentMethod: PaymentMethodDiagnostic,
-        priceSource: PriceSourceDiagnostic? = null
+        priceSource: PriceSourceDiagnostic? = null,
+        topCardCandidates: List<String> = emptyList()
     ): LastTaxiScanDiagnostic {
         val canEvaluate = OrderMatcher.canEvaluate(order, settings)
         val matches = canEvaluate && OrderMatcher.matches(order, settings)
@@ -238,7 +250,8 @@ object TaxiScanDiagnosticFactory {
             etaCondition = etaRule(order, settings),
             blockedLocationCheck = if (blocked) RuleDiagnosticResult.FAIL else RuleDiagnosticResult.PASS,
             matcherResult = when { !canEvaluate -> RuleDiagnosticResult.NOT_EVALUATED; matches -> RuleDiagnosticResult.PASS; else -> RuleDiagnosticResult.FAIL },
-            failureReason = when { blocked -> TaxiScanFailureReason.BLOCKED_LOCATION; !canEvaluate -> TaxiScanFailureReason.CANNOT_EVALUATE; !matches -> TaxiScanFailureReason.CONDITIONS_NOT_MATCHED; else -> TaxiScanFailureReason.NONE }
+            failureReason = when { blocked -> TaxiScanFailureReason.BLOCKED_LOCATION; !canEvaluate -> TaxiScanFailureReason.CANNOT_EVALUATE; !matches -> TaxiScanFailureReason.CONDITIONS_NOT_MATCHED; else -> TaxiScanFailureReason.NONE },
+            topCardCandidates = topCardCandidates
         )
     }
 
@@ -252,7 +265,8 @@ object TaxiScanDiagnosticFactory {
         etaMinutes: Int?,
         containerFound: Boolean,
         paymentMethod: PaymentMethodDiagnostic,
-        priceSource: PriceSourceDiagnostic? = null
+        priceSource: PriceSourceDiagnostic? = null,
+        topCardCandidates: List<String> = emptyList()
     ): LastTaxiScanDiagnostic {
         val priceRequired = settings.priceCondition.isEnabled && settings.priceCondition.thresholdMinorUnits != null
         val reason = when {
@@ -280,7 +294,8 @@ object TaxiScanDiagnosticFactory {
             etaCondition = if (settings.timeCondition.thresholdMinutes == null) RuleDiagnosticResult.NOT_REQUIRED else RuleDiagnosticResult.NOT_EVALUATED,
             blockedLocationCheck = RuleDiagnosticResult.NOT_EVALUATED,
             matcherResult = RuleDiagnosticResult.NOT_EVALUATED,
-            failureReason = reason
+            failureReason = reason,
+            topCardCandidates = topCardCandidates
         )
     }
 

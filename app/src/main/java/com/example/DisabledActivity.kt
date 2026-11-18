@@ -11,10 +11,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class DisabledActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         // Intercept Back using the modern OnBackPressedDispatcher so it works for BOTH button
@@ -32,6 +36,11 @@ class DisabledActivity : ComponentActivity() {
 
         val rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#17191A")) // Dark slate matching the theme
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, windowInsets ->
+            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            windowInsets
         }
 
         val container = LinearLayout(this).apply {

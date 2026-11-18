@@ -27,7 +27,7 @@ import org.robolectric.annotation.Config
  * types requires Android's TextUtils to be mocked.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class FirebaseLoginFailureDecisionTest {
 
     // ------------------------------------------------------------------

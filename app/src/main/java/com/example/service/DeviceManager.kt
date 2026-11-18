@@ -10,6 +10,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Source
+import com.example.account.InvitationCodeHelper
 import java.util.Date
 
 private fun DocumentSnapshot.getUpdatedAtMs(
@@ -48,9 +49,11 @@ object DeviceManager {
     fun checkDeviceAssociation(
         context: Context,
         email: String,
+        phoneNumber: String = "",
         onResult: (outcome: DeviceAssociationOutcome, existingEmail: String?) -> Unit
     ) {
         val trimmedEmail = email.trim().lowercase()
+        val normalizedPhone = PhoneHelper.normalizeSupportedPhone(phoneNumber)
         if (trimmedEmail.isEmpty()) {
             onResult(DeviceAssociationOutcome.ALLOWED, null)
             return
@@ -58,9 +61,12 @@ object DeviceManager {
 
         val prefs = DeviceSessionPrefs.get(context)
         val storedEmail = prefs.getString("linked_account_email", "") ?: ""
-        
+        val storedPhone = prefs.getString("user_phone", "") ?: ""
+        val normStoredPhone = PhoneHelper.normalizeSupportedPhone(storedPhone)
+
         // 1. Check local SharedPreferences association (extremely robust across app logs/reboots)
-        if (storedEmail.isNotBlank() && !storedEmail.equals(trimmedEmail, ignoreCase = true)) {
+        val isSamePhoneLocal = normStoredPhone != null && normalizedPhone != null && normStoredPhone == normalizedPhone
+        if (!isSamePhoneLocal && storedEmail.isNotBlank() && !storedEmail.equals(trimmedEmail, ignoreCase = true)) {
             Log.d(TAG, "Device check blocked by local cache: $storedEmail vs $trimmedEmail")
             onResult(DeviceAssociationOutcome.BLOCKED_USED, storedEmail)
             return
@@ -84,7 +90,11 @@ object DeviceManager {
         firestore.collection("user_devices").document(deviceId).get()
             .addOnSuccessListener { deviceDoc ->
                 val existingEmailInDevices = deviceDoc.getString("email") ?: ""
-                if (existingEmailInDevices.isNotBlank() && !existingEmailInDevices.equals(trimmedEmail, ignoreCase = true)) {
+                val existingPhoneInDevices = deviceDoc.getString("phoneNumber") ?: ""
+                val normExistingPhone = PhoneHelper.normalizeSupportedPhone(existingPhoneInDevices)
+                val isSameUserPhone = normExistingPhone != null && normalizedPhone != null && normExistingPhone == normalizedPhone
+
+                if (!isSameUserPhone && existingEmailInDevices.isNotBlank() && !existingEmailInDevices.equals(trimmedEmail, ignoreCase = true)) {
                     Log.d(TAG, "Device check blocked by Firestore user_devices: $existingEmailInDevices")
                     // Backport to local cache
                     prefs.edit().putString("linked_account_email", existingEmailInDevices).apply()
@@ -142,6 +152,7 @@ object DeviceManager {
         email: String = "",
         pass: String = "",
         isSignUp: Boolean = false,
+        invitationCodeUsed: String? = null,
         onSuccess: () -> Unit = {}, 
         onFailure: (String) -> Unit = {}
     ) {
@@ -165,22 +176,27 @@ object DeviceManager {
             return
         }
 
-        // 1. Check if this device is already associated with a different email to prevent multiple-accounts trial abuse
+        // 1. Check if this device is already associated with a different phone to prevent multiple-accounts trial abuse
         firestore.collection("user_devices").document(deviceId).get()
             .addOnSuccessListener { deviceDoc ->
                 val existingEmail = deviceDoc.getString("email") ?: ""
-                if (existingEmail.isNotBlank() && email.isNotBlank() && !existingEmail.equals(email, ignoreCase = true)) {
-                    // This device already has a registered account with a different email! This is a violation!
-                    // BLOCK the signup/continuation, but NEVER delete the Firebase Authentication account.
-                    // A device conflict must never destroy a user's real Auth account; it only stops the
-                    // conflicting operation. (FirebaseUser.delete() is forbidden here — see
-                    // DeviceSecurity.shouldDeleteAuthAccountOnDeviceConflict() == false.)
+                val existingPhone = deviceDoc.getString("phoneNumber") ?: ""
+                val normExistingPhone = PhoneHelper.normalizeSupportedPhone(existingPhone)
+                val normPhone = PhoneHelper.normalizeSupportedPhone(phoneNumber)
+
+                val isDifferentPhone = normExistingPhone != null && normPhone != null && normExistingPhone != normPhone
+                val isDifferentAccount = existingEmail.isNotBlank() && email.isNotBlank() &&
+                    !existingEmail.equals(email, ignoreCase = true) &&
+                    normExistingPhone == null &&
+                    !existingEmail.endsWith("@autoride.app") && !email.endsWith("@autoride.app")
+
+                if (isDifferentPhone || isDifferentAccount) {
                     FirebaseManager.logout(context)
                     val appLang = DeviceSessionPrefs.get(context).getString("app_lang", "ar") ?: "ar"
                     val err = if (appLang == "ar") {
-                        "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل بالحساب: $existingEmail"
+                        "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل لحساب آخر."
                     } else {
-                        "This device is already linked to: $existingEmail"
+                        "Sorry, only one account is allowed per device. This device is already linked to another account."
                     }
                     onFailure(err)
                     return@addOnSuccessListener
@@ -200,7 +216,7 @@ object DeviceManager {
                             OwnershipBackfill.BACKFILL,
                             OwnershipBackfill.UNCHANGED_OK -> {
                                 migrateLegacyOwnership(firestore, uid, deviceId, existingEmail)
-                                proceedToSaveUserDevice(context, phoneNumber, email, pass, isSignUp, onSuccess, onFailure, deviceId, firestore, uid, existingEmail)
+                                proceedToSaveUserDevice(context, phoneNumber, email, pass, isSignUp, onSuccess, onFailure, deviceId, firestore, uid, existingEmail, invitationCodeUsed)
                             }
                             // Device is bound to a DIFFERENT account. Never transfer.
                             OwnershipBackfill.FAIL_CLOSED -> {
@@ -210,7 +226,7 @@ object DeviceManager {
                                     // Existing user logging in: never transfer the
                                     // binding, but do not lock them out either.
                                     Log.w(TAG, "Device $deviceId is bound to another account (not transferred); continuing login.")
-                                    proceedToSaveUserDevice(context, phoneNumber, email, pass, isSignUp, onSuccess, onFailure, deviceId, firestore, uid, existingEmail)
+                                    proceedToSaveUserDevice(context, phoneNumber, email, pass, isSignUp, onSuccess, onFailure, deviceId, firestore, uid, existingEmail, invitationCodeUsed)
                                 }
                             }
                         }
@@ -255,7 +271,8 @@ object DeviceManager {
         deviceId: String,
         firestore: com.google.firebase.firestore.FirebaseFirestore,
         uid: String,
-        deviceAssociatedEmail: String
+        deviceAssociatedEmail: String,
+        invitationCodeUsed: String? = null
     ) {
         // 1. Log the UID
         Log.d("FirestoreDebug", "UID = $uid")
@@ -300,6 +317,14 @@ object DeviceManager {
                     "email" to email,
                     "updatedAt" to finalUpdatedAt
                 )
+                val userInviteCode = InvitationCodeHelper.fromUid(uid)
+                if (userInviteCode != null) {
+                    finalData["invitationCode"] = userInviteCode
+                }
+                val normalizedUsedCode = InvitationCodeHelper.normalize(invitationCodeUsed)
+                if (isSignUp && normalizedUsedCode.isNotEmpty()) {
+                    finalData["referredByCode"] = normalizedUsedCode
+                }
                 if (finalPhoneNumber != null) {
                     finalData["phoneNumber"] = finalPhoneNumber
                 }
@@ -378,6 +403,54 @@ object DeviceManager {
                     .addOnSuccessListener {
                         Log.d("FirestoreDebug", "SUCCESS (saved users/$uid details to Cloud Firestore)")
                         
+                        // Register invitation code in invitation_codes collection for fast lookup
+                        if (userInviteCode != null) {
+                            val userCurrentEndsAt = when {
+                                finalData.containsKey("subscriptionEndsAt") -> {
+                                    SubscriptionStateResolver.parseEpochMillis(finalData["subscriptionEndsAt"]) ?: 0L
+                                }
+                                finalData.containsKey("expiresAt") -> {
+                                    SubscriptionStateResolver.parseEpochMillis(finalData["expiresAt"]) ?: 0L
+                                }
+                                else -> {
+                                    SubscriptionStateResolver.parseEpochMillis(document.get("subscriptionEndsAt"))
+                                        ?: SubscriptionStateResolver.parseEpochMillis(document.get("expiresAt"))
+                                        ?: 0L
+                                }
+                            }
+                            val codeRecord = hashMapOf<String, Any>(
+                                "ownerUid" to uid,
+                                "code" to userInviteCode,
+                                "currentEndsAt" to userCurrentEndsAt,
+                                "updatedAt" to finalUpdatedAt
+                            )
+                            if (email.isNotBlank()) {
+                                codeRecord["ownerEmail"] = email
+                            }
+                            if (finalPhoneNumber != null && finalPhoneNumber.isNotBlank()) {
+                                codeRecord["ownerPhone"] = finalPhoneNumber
+                            }
+                            if (isSignUp) {
+                                codeRecord["usedCount"] = 0
+                                codeRecord["usedBy"] = emptyList<String>()
+                                codeRecord["referrals"] = emptyList<Map<String, Any>>()
+                            }
+                            firestore.collection("invitation_codes")
+                                .document(userInviteCode)
+                                .set(codeRecord, com.google.firebase.firestore.SetOptions.merge())
+                        }
+
+                        // If user signed up with an invitation code, credit 3 bonus days to inviter
+                        if (isSignUp && normalizedUsedCode.isNotEmpty()) {
+                            applyInvitationReward(
+                                firestore = firestore,
+                                newUid = uid,
+                                inviteCode = normalizedUsedCode,
+                                newUserEmail = email,
+                                newUserPhone = finalPhoneNumber ?: ""
+                            )
+                        }
+
                         // Also save to user_devices as fallback for completeness
                         val deviceData = hashMapOf<String, Any>(
                             "deviceId" to deviceId,
@@ -417,6 +490,87 @@ object DeviceManager {
                 onFailure(e.localizedMessage ?: "Could not verify existing user data")
             }
         }
+    }
+
+    private fun applyInvitationReward(
+        firestore: com.google.firebase.firestore.FirebaseFirestore,
+        newUid: String,
+        inviteCode: String,
+        newUserEmail: String,
+        newUserPhone: String
+    ) {
+        if (inviteCode.isBlank()) return
+        Log.d(TAG, "applyInvitationReward: checking code $inviteCode from new user $newUid ($newUserEmail)")
+
+        firestore.collection("invitation_codes").document(inviteCode).get()
+            .addOnSuccessListener { codeDoc ->
+                if (!codeDoc.exists()) {
+                    Log.w(TAG, "applyInvitationReward: code $inviteCode does not exist")
+                    return@addOnSuccessListener
+                }
+                val inviterUid = codeDoc.getString("ownerUid")
+                val inviterCurrentEndsAt = codeDoc.getLong("currentEndsAt")
+                    ?: SubscriptionStateResolver.parseEpochMillis(codeDoc.get("currentEndsAt"))
+                    ?: 0L
+
+                if (inviterUid.isNullOrBlank() || inviterUid == newUid) {
+                    Log.w(TAG, "applyInvitationReward: invalid inviterUid for code $inviteCode")
+                    return@addOnSuccessListener
+                }
+
+                // Check if this new user has already been recorded for this code
+                val usedByList = (codeDoc.get("usedBy") as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                if (usedByList.contains(newUid)) {
+                    Log.d(TAG, "applyInvitationReward: user $newUid already recorded in invitation_codes/$inviteCode")
+                    return@addOnSuccessListener
+                }
+
+                val nowMs = System.currentTimeMillis()
+                val newExpiryMs = InvitationCodeHelper.calculateBonusExpiryMs(nowMs, inviterCurrentEndsAt)
+                val newExpiryTimestamp = Timestamp(Date(newExpiryMs))
+
+                // 1. Credit 3 bonus days directly to the inviter's subscription in users/{inviterUid}
+                val userUpdates = hashMapOf<String, Any>(
+                    "subscriptionEndsAt" to newExpiryTimestamp,
+                    "expiresAt" to newExpiryTimestamp,
+                    "subscriptionActive" to true,
+                    "updatedAt" to Timestamp(Date(nowMs))
+                )
+                firestore.collection("users").document(inviterUid).update(userUpdates)
+                    .addOnSuccessListener {
+                        Log.d(TAG, "applyInvitationReward: successfully granted 3 days to inviter $inviterUid")
+                    }
+                    .addOnFailureListener { e ->
+                        Log.e(TAG, "applyInvitationReward: failed to update inviter subscription", e)
+                    }
+
+                // 2. Record who used the code directly into invitation_codes/{inviteCode}
+                val referralEntry = hashMapOf<String, Any>(
+                    "uid" to newUid,
+                    "email" to (if (newUserEmail.isNotBlank()) newUserEmail else "unknown"),
+                    "phone" to newUserPhone,
+                    "usedAt" to Timestamp(Date(nowMs)),
+                    "bonusDays" to 3
+                )
+                val codeUpdates = hashMapOf<String, Any>(
+                    "usedBy" to com.google.firebase.firestore.FieldValue.arrayUnion(newUid),
+                    "referrals" to com.google.firebase.firestore.FieldValue.arrayUnion(referralEntry),
+                    "usedCount" to com.google.firebase.firestore.FieldValue.increment(1),
+                    "currentEndsAt" to newExpiryMs,
+                    "lastUsedAt" to Timestamp(Date(nowMs)),
+                    "updatedAt" to Timestamp(Date(nowMs))
+                )
+                firestore.collection("invitation_codes").document(inviteCode).update(codeUpdates)
+                    .addOnSuccessListener {
+                        Log.d(TAG, "applyInvitationReward: successfully recorded referral in invitation_codes/$inviteCode")
+                    }
+                    .addOnFailureListener { e ->
+                        Log.e(TAG, "applyInvitationReward: failed to record referral in invitation_codes/$inviteCode", e)
+                    }
+            }
+            .addOnFailureListener { e ->
+                Log.e(TAG, "applyInvitationReward: failed to check invitation_codes/$inviteCode", e)
+            }
     }
 
     /**
@@ -887,6 +1041,26 @@ docRef.get(Source.SERVER)
                     if (syncedPhone != null) phoneEditor.putString("user_phone", syncedPhone)
                     else phoneEditor.remove("user_phone")
                     phoneEditor.apply()
+
+                    // Keep invitation_codes currentEndsAt and owner info in sync
+                    val myInviteCode = document.getString("invitationCode") ?: InvitationCodeHelper.fromUid(uid)
+                    if (myInviteCode != null) {
+                        val syncMap = hashMapOf<String, Any>(
+                            "ownerUid" to uid,
+                            "code" to myInviteCode,
+                            "currentEndsAt" to state.expiresAtMs,
+                            "updatedAt" to Timestamp(Date(System.currentTimeMillis()))
+                        )
+                        val myEmail = document.getString("email")
+                        if (!myEmail.isNullOrBlank()) syncMap["ownerEmail"] = myEmail
+                        val myPhone = document.getString("phoneNumber")
+                        if (!myPhone.isNullOrBlank()) syncMap["ownerPhone"] = myPhone
+
+                        firestore.collection("invitation_codes").document(myInviteCode).set(
+                            syncMap,
+                            com.google.firebase.firestore.SetOptions.merge()
+                        )
+                    }
                 }
                 Log.d(TAG, "Subscription status synced: ${state.status}, expiry=${state.expiresAtMs}")
                 onComplete(state)

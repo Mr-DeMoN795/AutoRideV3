@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSettings
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class AllSupportedWaitingModeTest {
     private lateinit var context: Context
     private lateinit var service: ProductShellAccessibilityService

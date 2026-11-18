@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:packageNames="me.com.easytaxista,com.PetraRide_Captain,com.huawei.systemmanager,com.hihonor.systemmanager"
+    android:packageNames="me.com.easytaxista,com.PetraRide_Captain,com.huawei.systemmanager,com.hihonor.systemmanager,com.android.settings,com.google.android.settings,com.samsung.android.lool,com.samsung.android.sm,com.miui.securitycenter,com.coloros.safecenter"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows"

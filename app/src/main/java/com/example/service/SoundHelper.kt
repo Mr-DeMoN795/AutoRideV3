@@ -151,4 +151,20 @@ object SoundHelper {
             Log.e(TAG, "Error playing fallback beep", e)
         }
     }
+
+    /**
+     * Plays a distinct, urgent warning alert tone when automation stops due to a dropped permission.
+     */
+    fun playWarningAlert() {
+        try {
+            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 600)
+            Handler(Looper.getMainLooper()).postDelayed({
+                runCatching { tone.stopTone() }
+                runCatching { tone.release() }
+            }, 650L)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error playing warning alert", e)
+        }
+    }
 }

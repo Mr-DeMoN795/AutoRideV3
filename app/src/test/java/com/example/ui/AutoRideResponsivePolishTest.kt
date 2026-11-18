@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [36])
 class AutoRideResponsivePolishTest {
     private fun main() = File("src/main/java/com/example/MainActivity.kt").readText()
     private fun ui() = File("src/main/java/com/example/ui/AutoRideRedesign.kt").readText()

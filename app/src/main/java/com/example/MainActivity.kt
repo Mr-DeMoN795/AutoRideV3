@@ -56,6 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.account.PublicAccountId
+import com.example.account.InvitationCodeHelper
 import com.example.service.ProductShellAccessibilityService
 import com.example.service.KeepAliveService
 import com.example.service.FirebaseManager
@@ -74,6 +75,10 @@ import com.example.service.SubscriptionUiPolicy
 import com.example.service.PhoneHelper
 import com.example.service.PostAcceptNavigationPrefs
 import com.example.service.DeviceProtectionHelper
+import com.example.service.ProtectionHealthMonitor
+import com.example.service.ProtectionIssue
+import com.example.service.ProtectionIssueType
+import com.example.service.SoundHelper
 import com.example.service.TaxiApp
 import com.example.service.TaxiAppPrefs
 import com.example.settings.RejectSettings
@@ -82,6 +87,7 @@ import com.example.ui.AutoRideOptionsScreen
 import com.example.ui.AutoRideProfileScreen
 import com.example.ui.BlockedLocationsDraftDialog
 import com.example.ui.OrderConditionSummary
+import com.example.ui.ProtectionIssueDialog
 import com.example.ui.ComparisonChoiceButton
 import com.example.ui.VerticalScrollIndicator
 
@@ -128,6 +134,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (TamperDetection.isAppTampered(this)) {
             val intent = Intent(this, TamperedActivity::class.java).apply {
@@ -137,7 +144,6 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
-        enableEdgeToEdge()
         FirebaseManager.initialize(applicationContext)
 // Dynamic remote check on startup
         RemoteKillSwitch.checkRemoteKillSwitch(this) { isDisabled ->
@@ -1210,13 +1216,14 @@ fun AutoClickerDashboard(
     var profileAccountId by remember { mutableStateOf("") }
     var profilePhone by remember { mutableStateOf("") }
     var profileEmail by remember { mutableStateOf("") }
+    var profileInvitationCode by remember { mutableStateOf("") }
 
     // Sync subscription status from Firestore immediately whenever the user opens the profile screen
     LaunchedEffect(showFullUserProfileScreen) {
         if (showFullUserProfileScreen) {
-            profileAccountId = PublicAccountId.fromFirebaseUid(
-                FirebaseManager.firebaseAuth?.currentUser?.uid
-            ).orEmpty()
+            val currentUid = FirebaseManager.firebaseAuth?.currentUser?.uid
+            profileAccountId = PublicAccountId.fromFirebaseUid(currentUid).orEmpty()
+            profileInvitationCode = InvitationCodeHelper.fromUid(currentUid).orEmpty()
             profilePhone = prefs.getString("user_phone", "").orEmpty()
             profileEmail = FirebaseManager.firebaseAuth?.currentUser?.email
                 ?: prefs.getString("user_email", "").orEmpty()
@@ -1233,9 +1240,28 @@ fun AutoClickerDashboard(
     var showOverlayNativeDialog by remember { mutableStateOf(false) }
     var showAccessibilityNativeDialog by remember { mutableStateOf(false) }
     val isOverlayActiveState by ProductShellAccessibilityService.isOverlayActiveFlow.collectAsState()
+    var activeProtectionIssue by remember { mutableStateOf<ProtectionIssue?>(null) }
 
-    // Check permissions on resume and repair KeepAlive only for an already-active RUN session.
+    val currentActivity = context as? androidx.activity.ComponentActivity
+    LaunchedEffect(currentActivity?.intent) {
+        val actIntent = currentActivity?.intent
+        if (actIntent?.action == ProductShellAccessibilityService.ACTION_SHOW_PROTECTION_ALERT) {
+            val issueTypeName = actIntent.getStringExtra(ProductShellAccessibilityService.EXTRA_PROTECTION_ISSUE_TYPE)
+            val issueType = issueTypeName?.let { runCatching { ProtectionIssueType.valueOf(it) }.getOrNull() }
+            if (issueType != null) {
+                activeProtectionIssue = ProtectionHealthMonitor.createIssue(issueType, context)
+            } else {
+                activeProtectionIssue = ProtectionHealthMonitor.evaluateCritical(context)
+            }
+            actIntent.action = null
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.checkPermissions(context)
+    }
+    // Check permissions on resume and repair KeepAlive only for an already-active RUN session.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.checkPermissions(context)
         if (shouldEnsureKeepAliveForActiveSession(
                 ProductShellAccessibilityService.isOverlayActiveFlow.value,
@@ -1294,6 +1320,7 @@ fun AutoClickerDashboard(
                 email = profileEmail,
                 subscriptionStatus = subscriptionState.status,
                 subscriptionRemaining = formatRelativeRemainingTime(subscriptionExpiresAtMs, appLanguage),
+                invitationCode = profileInvitationCode,
                 onBack = { showFullUserProfileScreen = false },
                 onJoinGroup = {
                     runCatching {
@@ -1345,19 +1372,35 @@ fun AutoClickerDashboard(
                 onCleanCache = {
                     coroutineScope.launch(Dispatchers.IO) {
                         try {
-                            // 1. مسح مجلد الكاش المؤقت الداخلي
-                            context.cacheDir?.deleteRecursively()
-                            // 2. مسح كاش الأكواد المؤقت
-                            context.codeCacheDir?.deleteRecursively()
-                            // 3. مسح الكاش الخارجي إن وجد
-                            context.externalCacheDir?.deleteRecursively()
+                            // 1. مسح محتويات مجلد الكاش المؤقت الداخلي دون حذف المجلد نفسه
+                            context.cacheDir?.listFiles()?.forEach { file ->
+                                runCatching { file.deleteRecursively() }
+                            }
+                            // 2. مسح محتويات كاش الأكواد المؤقت
+                            context.codeCacheDir?.listFiles()?.forEach { file ->
+                                runCatching { file.deleteRecursively() }
+                            }
+                            // 3. مسح محتويات الكاش الخارجي إن وجد
+                            context.externalCacheDir?.listFiles()?.forEach { file ->
+                                runCatching { file.deleteRecursively() }
+                            }
 
                             // 4. تصفير متحكم الانتظار والاتصالات
                             try {
+                                com.example.service.AllSupportedWaitingController.clear()
                                 com.example.service.AllSupportedWaitingController.reset()
                             } catch (_: Throwable) {}
 
-                            // 5. تحديث الصلاحيات وإظهار الـ Toast على الـ Main Thread
+                            // 5. إرسال أمر تنظيف المسار والذاكرة لخدمة إمكانية الوصول
+                            try {
+                                context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                    action = ProductShellAccessibilityService.ACTION_CLEAN_PIPELINE
+                                })
+                            } catch (_: Throwable) {}
+
+                            System.gc()
+
+                            // 6. تحديث الصلاحيات وإظهار الـ Toast على الـ Main Thread
                             withContext(Dispatchers.Main) {
                                 viewModel.checkPermissions(context)
                                 val msg = if (appLanguage == "ar") {
@@ -1378,7 +1421,7 @@ fun AutoClickerDashboard(
                             }
                         }
                     }
-                }
+                },
             )
             else -> AutoRideHomeScreen(
                 isArabic = appLanguage == "ar",
@@ -1408,23 +1451,34 @@ fun AutoClickerDashboard(
                     routeRunToggle(
                         isActive = isOverlayActiveState,
                         stop = {
-                            context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
-                                action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
-                            })
+                            try {
+                                context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                    action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
+                                })
+                            } catch (_: Exception) {}
                         },
                         start = {
+                            val criticalIssue = ProtectionHealthMonitor.evaluateCritical(context)
+                            if (criticalIssue != null) {
+                                activeProtectionIssue = criticalIssue
+                                SoundHelper.playWarningAlert()
+                                return@routeRunToggle
+                            }
                             if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
                                 Toast.makeText(context, t("انتهت مدة اشتراكك", "Your subscription has expired"), Toast.LENGTH_LONG).show()
                             } else if (!SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)) {
                                 Toast.makeText(context, t("تعذر التحقق من الاشتراك", "Subscription could not be verified"), Toast.LENGTH_LONG).show()
-                            } else if (!isAccessibilityEnabled || !isOverlayEnabled) {
-                                showPermissionsDialog = true
                             } else if ((!isPriceSet && isPriceEnabled) || !isTimeSet) {
+                                Toast.makeText(context, t("يرجى تحديد شروط الطلبات (السعر والوقت) لبدء التشغيل", "Please configure order conditions (price and time) to run"), Toast.LENGTH_LONG).show()
                                 showConditionsDialog = true
                             } else {
-                                context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
-                                    action = ProductShellAccessibilityService.ACTION_START_OVERLAY
-                                })
+                                try {
+                                    context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                        action = ProductShellAccessibilityService.ACTION_START_OVERLAY
+                                    })
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, t("تعذر بدء الخدمة، يرجى إعادة المحاولة", "Could not start service, please retry"), Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     )
@@ -1458,6 +1512,17 @@ fun AutoClickerDashboard(
             )
         }
 
+        activeProtectionIssue?.let { issue ->
+            ProtectionIssueDialog(
+                issue = issue,
+                isArabic = appLanguage == "ar",
+                onDismiss = { activeProtectionIssue = null },
+                onFix = {
+                    issue.executeDirectFix(context)
+                    activeProtectionIssue = null
+                }
+            )
+        }
 
         // 8a. Native-looking custom permission dialogs (shown sequentially)
         if (showBatteryNativeDialog) {
@@ -1470,28 +1535,7 @@ fun AutoClickerDashboard(
                 onAllow = {
                     showBatteryNativeDialog = false
                     hasRequestedBattery = true
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                            data = Uri.parse("package:${context.packageName}")
-                        }
-                        try {
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
-                            val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                            try {
-                                context.startActivity(fallbackIntent)
-                            } catch (ex: Exception) {
-                                // Ignore
-                            }
-                        }
-                    } else {
-                        val intent = Intent(Settings.ACTION_SETTINGS)
-                        try {
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
-                            // Ignore
-                        }
-                    }
+                    DeviceProtectionHelper.requestBatteryOptimizationExemption(context)
                 },
                 onDismiss = {
                     showBatteryNativeDialog = false

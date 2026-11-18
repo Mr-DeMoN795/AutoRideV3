@@ -234,95 +234,6 @@ val prefs = DeviceSessionPrefs.get(context)
         return resolvePhoneForPreference(context, null) ?: ""
     }
 
-    /**
-     * Firebase Email + Phone + Password Sign Up strategy:
-     * Creates an account with user's actual email and password on Firebase Authentication.
-     * Automatically saves their phone number, deviceId and registration date directly to Cloud Firestore under users/{UID}.
-     */
-    fun createAccountWithEmailPhoneAndPassword(
-        context: Context,
-        email: String,
-        phone: String,
-        password: String,
-        // FAIL CLOSED default: device eligibility must be positively proven by the
-        // caller (AuthScreen passes the real DeviceSecurity result). An omitted or
-        // false value NEVER creates the Auth account.
-        isDeviceEligible: Boolean = false,
-        onSuccess: () -> Unit,
-        onFailure: (String) -> Unit
-    ) {
-        val appLang = DeviceSessionPrefs.get(context).getString("app_lang", "ar") ?: "ar"
-
-        val normalizedPhone = PhoneHelper.normalizeSupportedPhone(phone)
-        if (normalizedPhone == null) {
-            onFailure(context.getString(R.string.invalid_phone_number))
-            return
-        }
-
-        // 1. Check for Disposable/Temporary email security
-        if (!EmailValidator.isValidEmail(email)) {
-            val err = if (appLang == "ar") {
-                "عذراً، يرجى استخدام بريد إلكتروني حقيقي وغير مؤقت!"
-            } else {
-                "Sorry, please use a real, non-temporary email address!"
-            }
-            onFailure(err)
-            return
-        }
-
-        val auth = firebaseAuth
-
-if (auth == null) {
-            // Firebase Auth is unavailable. FAIL CLOSED: account creation cannot
-            // proceed and a simulated/sandbox "account" must NEVER be created.
-            onFailure(mapCreateAccountError(null, "auth unavailable", appLang))
-            return
-        }
-
-        // 2. Device must be eligible for its one-time account BEFORE creating anything.
-        if (!isDeviceEligible) {
-            val err = if (appLang == "ar") {
-                "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل."
-            } else {
-                "This device is already registered to an account. Only one account is allowed per device."
-            }
-            onFailure(err)
-            return
-        }
-
-        // 3. Proceed to create the Firebase Auth account.
-        auth.createUserWithEmailAndPassword(email, password)
-            .addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    val user = auth.currentUser
-                    if (user != null) {
-                        // No email verification is required anymore. Save user to Firestore
-                        // (creates the 3-day free trial doc) and register the device ONLY now.
-                        DeviceManager.saveUserDeviceToFirestore(
-                            context = context,
-                            phoneNumber = normalizedPhone,
-                            email = email,
-                            pass = password,
-                            isSignUp = true,
-                            onSuccess = {
-                                // Account created and immediately usable (no approval, no verification).
-                                onSuccess()
-                            },
-                            onFailure = { error ->
-                                onFailure(error)
-                            }
-                        )
-                    } else {
-                        onFailure("User is null after registration")
-                    }
-                } else {
-val errorMessage = task.exception?.localizedMessage ?: "Unknown registration error"
-                    // FAIL CLOSED: a broken/disabled Firebase configuration never
-                    // falls back to a simulated account or simulated login success.
-                    onFailure(mapCreateAccountError(task.exception, errorMessage, appLang))
-                }
-            }
-    }
 
     /**
      * Firebase Phone + Password Sign Up strategy:
@@ -334,6 +245,7 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
         phone: String,
         password: String,
         isDeviceEligible: Boolean = false,
+        invitationCode: String? = null,
         onSuccess: () -> Unit,
         onFailure: (String) -> Unit
     ) {
@@ -375,6 +287,7 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
                             email = authEmail,
                             pass = password,
                             isSignUp = true,
+                            invitationCodeUsed = invitationCode,
                             onSuccess = {
                                 onSuccess()
                             },
@@ -427,329 +340,7 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
         }
     }
 
-    /**
-     * Firebase Password Reset Strategy.
-     * Sends a password reset email to the user if they forget their password.
-     * Uses a generic success message so account existence is not enumerated.
-     */
-    fun sendPasswordResetEmail(
-        email: String,
-        appLang: String,
-        onSuccess: () -> Unit,
-        onFailure: (String) -> Unit
-    ) {
-        val auth = firebaseAuth
-        if (auth == null) {
-            // Firebase Auth is unavailable. FAIL CLOSED: never simulate success.
-            onFailure(LoginErrorMapper.mapKindToMessage(LoginFailureKind.GENERIC, appLang))
-            return
-        }
 
-        val normalized = EmailValidator.sanitizeEmail(email)
-        if (normalized.isBlank() || !isBasicEmailFormat(normalized)) {
-            onFailure("Invalid email address format.")
-            return
-        }
-
-        auth.sendPasswordResetEmail(normalized)
-            .addOnCompleteListener { task ->
-                // Always present a generic message to avoid account enumeration.
-                if (task.isSuccessful) {
-                    onSuccess()
-                } else {
-                    val msg = task.exception?.message ?: ""
-                    val lower = msg.lowercase()
-                    if (lower.contains("network") || lower.contains("unavailable") || lower.contains("timed out")) {
-                        onFailure("network_error")
-                    } else {
-                        // Any other result (including unknown user) is treated as a generic success
-                        // so that we never reveal whether an account exists.
-                        onSuccess()
-                    }
-                }
-            }
-    }
-
-    /** Lightweight format-only check (no DNS/network) for the reset flow. */
-    private fun isBasicEmailFormat(email: String): Boolean {
-        val parts = email.split("@")
-        return parts.size == 2 && parts[0].isNotBlank() && parts[1].contains(".")
-    }
-
-    /**
-     * Synchronizes users/{uid}.email with Firebase Auth's email. If the Firestore
-     * write fails, Auth remains the source of truth (profile prefers Auth email).
-     */
-    private fun syncUserEmailToFirestore(context: Context, uid: String, email: String, retries: Int = 2) {
-        val db = firestore
-        if (db == null) return
-        db.collection("users").document(uid)
-            .set(mapOf("email" to email, "updatedAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()),
-                com.google.firebase.firestore.SetOptions.merge())
-            .addOnFailureListener { e ->
-                Log.e(TAG, "Failed to sync email to Firestore for uid $uid: ${e.message}")
-                if (retries > 0) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        syncUserEmailToFirestore(context, uid, email, retries - 1)
-                    }, 2000)
-                }
-            }
-    }
-
-    /**
-     * Firebase Email + Password Log In strategy.
-     * Verifies with Firebase then logs in, retrieving the associated phone number from Firestore.
-     */
-    fun loginWithEmailAndPassword(
-        context: Context,
-        email: String,
-        password: String,
-        onSuccess: () -> Unit,
-        onFailure: (String) -> Unit
-    ) {
-        DeviceCheck.cancelEligibilityCheck()
-        val appLang = DeviceSessionPrefs.get(context)
-            .getString("app_lang", "ar") ?: "ar"
-
-        // Temporary diagnostic marker: login attempt started (email only, never the password).
-        LoginDiagnostics.logLoginStart(email)
-
-        val auth = firebaseAuth
-
-        if (auth == null) {
-            // Firebase Auth is unavailable. FAIL CLOSED: a login can never
-            // succeed as a simulated/sandbox session.
-            onFailure(LoginErrorMapper.mapKindToMessage(LoginFailureKind.GENERIC, appLang))
-            return
-        }
-
-        auth.signInWithEmailAndPassword(email, password)
-            .addOnCompleteListener { task ->
-                if (task.isSuccessful) {
-                    val user = auth.currentUser
-                    if (user != null) {
-                        val uid = user.uid
-
-                        // Temporary diagnostic marker: Firebase Authentication itself succeeded.
-                        LoginDiagnostics.logLoginAuthSuccess()
-
-                        // This block is the existing post-login continuation: fetch
-                        // users/{uid}, enforce account/subscription status, and complete
-                        // the login. It only runs AFTER the post-login device-ownership
-                        // validation passes, so a mismatched account can never reach the
-                        // Dashboard before ownership is confirmed.
-                        val continueLogin: () -> Unit = {
-                            // Attempt to fetch the stored phone number, subscription, and approval status from Firestore "users/{UID}"
-                            val db = firestore
-                            if (db != null) {
-                                var hasCompleted = false
-                                val handler = android.os.Handler(android.os.Looper.getMainLooper())
-                                val timeoutRunnable = Runnable {
-                                    if (!hasCompleted) {
-                                        hasCompleted = true
-                                        Log.w(TAG, "Firestore phone fetch timed out. Proceeding with fallback.")
-                                        setLoggedIn(context, resolvedFallbackPhone(context), email = email)
-                                        onSuccess()
-                                    }
-                                }
-                                handler.postDelayed(timeoutRunnable, 8000) // 8.0 seconds timeout for initial slow connection on reinstall
-
-                                db.collection("users").document(uid).get(Source.SERVER)
-                                    .addOnCompleteListener { docTask ->
-                                        if (!hasCompleted) {
-                                            hasCompleted = true
-                                            handler.removeCallbacks(timeoutRunnable)
-                                            if (docTask.isSuccessful) {
-                                                val doc = docTask.result
-                                                if (doc != null && doc.exists()) {
-                                                    // Account-state gate: a server-controlled "disabled" account lock is
-                                                    // still enforced. Historical "pending"/"approved"/"rejected" registration
-                                                    // states no longer gate normal login (registration no longer uses them).
-                                                    val status = doc.getString("status")
-                                                    if (status == "disabled") {
-                                                        onFailure("APPROVAL_DISABLED")
-                                                        return@addOnCompleteListener
-                                                    }
-                                                    val firestorePhone = doc.getString("phoneNumber") ?: ""
-                                                    val prefs = DeviceSessionPrefs.get(context)
-
-                                                    // Phone-source hardening: read the existing local user_phone and
-                                                    // only update it with a known-good (nonblank) Firestore value.
-                                                    // A null/blank/read-failed Firestore phone must NOT clobber an
-                                                    // existing nonblank local phone with blank.
-                                                    val existingLocalPhone = prefs.getString("user_phone", "") ?: ""
-                                                    val resolvedPhone = PhoneHelper.resolvePhoneUpdate(
-                                                        existingLocalPhone = existingLocalPhone,
-                                                        firestorePhone = firestorePhone
-                                                    )
-
-                                                    val subscription = SubscriptionStateResolver.resolveServerDocument(
-                                                        serverReadSucceeded = true,
-                                                        documentExists = true,
-                                                        subscriptionEndsAt = doc.get("subscriptionEndsAt"),
-                                                        expiresAt = doc.get("expiresAt"),
-                                                        subscriptionActive = doc.get("subscriptionActive"),
-                                                        nowMs = DeviceManager.getEffectiveNow(prefs)
-                                                    )
-                                                    SubscriptionStateStore.save(prefs, uid, subscription)
-
-                                                    // Save retrieved phone details without independently deriving entitlement.
-                                                    val loginPrefsEditor = prefs.edit()
-                                                    if (resolvedPhone != null) {
-                                                        loginPrefsEditor.putString("user_phone", resolvedPhone)
-                                                    } else {
-                                                        loginPrefsEditor.remove("user_phone")
-                                                    }
-                                                    loginPrefsEditor.apply()
-
-                                                    setLoggedIn(context, resolvedPhone.orEmpty(), email = email)
-
-                                                    // Sync updated password and device details across users and all device collections
-                                                    DeviceManager.saveUserDeviceToFirestore(
-                                                        context = context,
-                                                        phoneNumber = resolvedPhone.orEmpty(),
-                                                        email = email,
-                                                        pass = password,
-                                                        isSignUp = false
-                                                    )
-
-                                                    // Update deviceId safely in background
-                                                    val currentDeviceId = DeviceManager.getOrCreateInstallationId(context)
-                                                    db.collection("users").document(uid)
-                                                        .set(mapOf("deviceId" to currentDeviceId), com.google.firebase.firestore.SetOptions.merge())
-                                                        .addOnSuccessListener {
-                                                            Log.d(TAG, "Updated deviceId to $currentDeviceId in Firestore for uid $uid")
-                                                        }
-                                                        .addOnFailureListener { e ->
-                                                            Log.e(TAG, "Failed to update deviceId in Firestore for uid $uid", e)
-                                                        }
-
-                                                    onSuccess()
-                                                } else {
-                                                    val fallbackPhone = resolvedFallbackPhone(context)
-                                                    setLoggedIn(context, fallbackPhone, email = email)
-                                                    DeviceManager.saveUserDeviceToFirestore(
-                                                        context = context,
-                                                        phoneNumber = fallbackPhone,
-                                                        email = email,
-                                                        pass = password,
-                                                        isSignUp = false
-                                                    )
-                                                    onSuccess()
-                                                }
-                                            } else {
-                                                val fallbackPhone = resolvedFallbackPhone(context)
-                                                setLoggedIn(context, fallbackPhone, email = email)
-                                                DeviceManager.saveUserDeviceToFirestore(
-                                                    context = context,
-                                                    phoneNumber = fallbackPhone,
-                                                    email = email,
-                                                    pass = password,
-                                                    isSignUp = false
-                                                )
-                                                onSuccess()
-                                            }
-                                        }
-                                    }
-                            } else {
-                                val fallbackPhone = resolvedFallbackPhone(context)
-                                setLoggedIn(context, fallbackPhone, email = email)
-                                DeviceManager.saveUserDeviceToFirestore(
-                                    context = context,
-                                    phoneNumber = fallbackPhone,
-                                    email = email,
-                                    pass = password,
-                                    isSignUp = false
-                                )
-                                onSuccess()
-                            }
-                        }
-
-                        // ⚙️ POST-LOGIN DEVICE OWNERSHIP VALIDATION
-                        // The REAL authenticated UID is now available. Compare it against
-                        // the authoritative registered_devices/{deviceId}.associated_uid
-                        // binding (never the temporary anonymous UID).
-                        //  - UID == owner          -> allow (continue existing checks)
-                        //  - UID != owner          -> BLOCK + sign out (different account)
-                        //  - Firestore read failed -> fail closed (block, never allow)
-                        val dbForOwnership = firestore
-                        if (dbForOwnership != null) {
-                            val deviceId = DeviceCheck.getPersistentDeviceId(context)
-                            var ownershipChecked = false
-                            val ownershipHandler = android.os.Handler(android.os.Looper.getMainLooper())
-                            val ownershipTimeout = Runnable {
-                                if (!ownershipChecked) {
-                                    ownershipChecked = true
-                                    Log.w(TAG, "Post-login ownership check timed out. Failing closed.")
-                                    FirebaseManager.logout(context)
-                                    // Different code from a confirmed mismatch: ownership could
-                                    // not be VERIFIED (network stall), not disproven.
-                                    onFailure("DEVICE_OWNERSHIP_UNVERIFIED")
-                                }
-                            }
-                            ownershipHandler.postDelayed(ownershipTimeout, 8000)
-                            dbForOwnership.collection("registered_devices").document(deviceId).get()
-                                .addOnCompleteListener { regTask ->
-                                    if (ownershipChecked) return@addOnCompleteListener
-                                    ownershipChecked = true
-                                    ownershipHandler.removeCallbacks(ownershipTimeout)
-                                    val registeredOwner = if (regTask.isSuccessful) {
-                                        regTask.result?.getString("associated_uid")
-                                    } else {
-                                        // Firestore read error -> fail closed (never allow).
-                                        Log.w(TAG, "Post-login ownership read failed; failing closed.")
-                                        null
-                                    }
-                                    val result = DeviceSecurity.validatePostLoginOwnership(
-                                        authenticatedUid = uid,
-                                        registeredOwner = registeredOwner,
-                                        readSucceeded = regTask.isSuccessful
-                                    )
-                                    if (!DeviceSecurity.canAccessDashboard(result)) {
-                                        // OWNER_MISMATCH or OWNER_UNVERIFIABLE: block + sign out.
-                                        Log.w(TAG, "Post-login ownership validation BLOCKED for uid $uid (result=$result). Signing out.")
-                                        FirebaseManager.logout(context)
-                                        // Distinguish a CONFIRMED different-account from an
-                                        // UNVERIFIABLE read-failure so the UI shows the right
-                                        // message (mismatch vs connectivity).
-                                        val errorCode = if (result == PostLoginOwnershipResult.OWNER_MISMATCH) {
-                                            "DEVICE_OWNERSHIP_MISMATCH"
-                                        } else {
-                                            "DEVICE_OWNERSHIP_UNVERIFIED"
-                                        }
-                                        onFailure(errorCode)
-                                        return@addOnCompleteListener
-                                    }
-                                    // Ownership OK: proceed with the existing login flow.
-                                    continueLogin()
-                                }
-                        } else {
-                            // Firestore is null (sandbox). Ownership cannot be verified:
-                            // fail closed rather than bypass the ownership binding.
-                            Log.w(TAG, "Post-login ownership cannot be verified (Firestore null); failing closed.")
-                            FirebaseManager.logout(context)
-                            onFailure("DEVICE_OWNERSHIP_UNVERIFIED")
-                        }
-                    } else {
-                        // Post-login AUTH_STATE_LOST: the sign-in task succeeded but no
-                        // authenticated session exists. There is no real UID to validate
-                        // ownership against — treat as a failure (fail closed), never an
-                        // unconditional success that bypasses the ownership gate.
-                        Log.w(TAG, "Post-login: sign-in succeeded but currentUser is null; failing closed (AUTH_STATE_LOST).")
-                        onFailure("AUTH_STATE_LOST")
-                    }
-                } else {
-                    val errorMessage = task.exception?.localizedMessage ?: "Invalid email or password"
-                    // Diagnostic marker: classify the failure. Includes the exception
-                    // class and Firebase auth error code (never the password / raw message).
-                    LoginDiagnostics.logLoginAuthFailure(task.exception)
-                    // FAIL CLOSED: the simulated-login fallback is removed. Every login
-                    // failure — including genuine configuration/sandbox conditions —
-                    // surfaces the localized user-facing message.
-                    onFailure(resolveLoginFailureMessage(task.exception, errorMessage, appLang))
-                }
-            }
-    }
 
     /**
      * Firebase Phone + Password Log In strategy.
@@ -967,8 +558,15 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
                 if (task.isSuccessful) {
                     handleSuccessfulAuth(syntheticEmail)
                 } else {
-                    // Fallback to linked legacy email if present on device,
-                    // BUT STRICTLY ONLY IF the registered phone number matches the entered normalizedPhone!
+                    val primaryErr = task.exception
+                    val primaryErrMsg = primaryErr?.localizedMessage ?: "Unknown login error"
+
+                    // If it is a network failure, fail immediately with network message
+                    if (LoginErrorMapper.isNetworkFailure(primaryErr, primaryErrMsg)) {
+                        onFailure(resolveLoginFailureMessage(primaryErr, primaryErrMsg, appLang))
+                        return@addOnCompleteListener
+                    }
+
                     val prefs = DeviceSessionPrefs.get(context)
                     val linkedEmail = prefs.getString("linked_account_email", "")?.trim() ?: ""
                     val userEmail = prefs.getString("user_email", "")?.trim() ?: ""
@@ -981,7 +579,27 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
                         else -> null
                     }
 
-                    // Only attempt cached legacy email if local registered phone matches the entered phone!
+                    // Helper for incorrect password message
+                    fun reportWrongPassword() {
+                        val passErr = if (appLang == "ar") {
+                            "كلمة المرور غير صحيحة. يرجى التأكد من كلمة المرور والمحاولة مرة أخرى."
+                        } else {
+                            "Incorrect password. Please verify your password and try again."
+                        }
+                        onFailure(passErr)
+                    }
+
+                    // Helper for no account found message
+                    fun reportNoAccountFound() {
+                        val notFoundMsg = if (appLang == "ar") {
+                            "لم يتم العثور على حساب بهذا الرقم. يرجى الضغط على إنشاء حساب."
+                        } else {
+                            "No account found with this phone number. Please tap Create Account."
+                        }
+                        onFailure(notFoundMsg)
+                    }
+
+                    // Try cached legacy email from local prefs first if phone matches
                     if (candidateEmail != null && normCachedPhone != null && normCachedPhone == normalizedPhone) {
                         auth.signInWithEmailAndPassword(candidateEmail, password)
                             .addOnCompleteListener { legacyTask ->
@@ -989,17 +607,19 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
                                     prefs.edit().putString("linked_account_email", candidateEmail).apply()
                                     handleSuccessfulAuth(candidateEmail)
                                 } else {
-                                    val err = legacyTask.exception ?: task.exception
-                                    val errorMessage = err?.localizedMessage ?: "Unknown login error"
-                                    onFailure(resolveLoginFailureMessage(err, errorMessage, appLang))
+                                    reportWrongPassword()
                                 }
                             }
-                    } else {
-                        // Check if this physical device was previously registered with a legacy email account in Firestore,
-                        // and STRICTLY verify that the registered phoneNumber in Firestore matches the entered phone!
+                        return@addOnCompleteListener
+                    }
+
+                    // Query Firestore user_devices to find legacy account or verify phone existence.
+                    // Must ensure an authenticated session exists (anonymous if needed) to satisfy firestore.rules (isSignedIn()).
+                    ensureAuthenticatedUid { tempUid ->
                         val db = firestore
                         val deviceId = DeviceCheck.getPersistentDeviceId(context)
-                        if (db != null) {
+                        if (db != null && tempUid != null) {
+                            // Check device document first (fastest, direct document get)
                             db.collection("user_devices").document(deviceId).get()
                                 .addOnSuccessListener { devDoc ->
                                     val devEmail = devDoc.getString("email")?.trim() ?: ""
@@ -1017,24 +637,48 @@ val errorMessage = task.exception?.localizedMessage ?: "Unknown registration err
                                                     prefs.edit().putString("linked_account_email", devEmail).apply()
                                                     handleSuccessfulAuth(devEmail)
                                                 } else {
-                                                    val err = devTask.exception ?: task.exception
-                                                    val errorMessage = err?.localizedMessage ?: "Unknown login error"
-                                                    onFailure(resolveLoginFailureMessage(err, errorMessage, appLang))
+                                                    reportWrongPassword()
                                                 }
                                             }
                                     } else {
-                                        // Phone does not match or no registered legacy email: return failure for entered phone
-                                        val errorMessage = task.exception?.localizedMessage ?: "Unknown login error"
-                                        onFailure(resolveLoginFailureMessage(task.exception, errorMessage, appLang))
+                                        // Query user_devices by phone number
+                                        db.collection("user_devices")
+                                            .whereEqualTo("phoneNumber", normalizedPhone)
+                                            .limit(1)
+                                            .get()
+                                            .addOnSuccessListener { snap ->
+                                                if (!snap.isEmpty) {
+                                                    val matchedDoc = snap.documents[0]
+                                                    val legacyEmail = matchedDoc.getString("email")?.trim() ?: ""
+                                                    if (legacyEmail.isNotEmpty() && !legacyEmail.endsWith("@autoride.app")) {
+                                                        auth.signInWithEmailAndPassword(legacyEmail, password)
+                                                            .addOnCompleteListener { legacyTask ->
+                                                                if (legacyTask.isSuccessful) {
+                                                                    prefs.edit().putString("linked_account_email", legacyEmail).apply()
+                                                                    handleSuccessfulAuth(legacyEmail)
+                                                                } else {
+                                                                    reportWrongPassword()
+                                                                }
+                                                            }
+                                                    } else {
+                                                        // Account exists with this phone number, but password was incorrect
+                                                        reportWrongPassword()
+                                                    }
+                                                } else {
+                                                    // No account found with this phone number
+                                                    reportNoAccountFound()
+                                                }
+                                            }
+                                            .addOnFailureListener {
+                                                onFailure(resolveLoginFailureMessage(primaryErr, primaryErrMsg, appLang))
+                                            }
                                     }
                                 }
                                 .addOnFailureListener {
-                                    val errorMessage = task.exception?.localizedMessage ?: "Unknown login error"
-                                    onFailure(resolveLoginFailureMessage(task.exception, errorMessage, appLang))
+                                    onFailure(resolveLoginFailureMessage(primaryErr, primaryErrMsg, appLang))
                                 }
                         } else {
-                            val errorMessage = task.exception?.localizedMessage ?: "Unknown login error"
-                            onFailure(resolveLoginFailureMessage(task.exception, errorMessage, appLang))
+                            onFailure(resolveLoginFailureMessage(primaryErr, primaryErrMsg, appLang))
                         }
                     }
                 }

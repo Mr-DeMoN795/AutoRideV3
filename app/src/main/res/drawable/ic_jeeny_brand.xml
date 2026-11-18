@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+  <!-- Magenta Squircle Background -->
+  <path
+      android:fillColor="#C01452"
+      android:pathData="M24,0 L72,0 C85.25,0 96,10.75 96,24 L96,72 C96,85.25 85.25,96 72,96 L24,96 C10.75,96 0,85.25 0,72 L0,24 C0,10.75 10.75,0 24,0 Z"/>
+
+  <!-- Centered Bold White Letter J -->
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:pathData="M63,24 L63,56 C63,66.5 56,73.5 47,73.5 C38.5,73.5 32.5,67 32.5,57.5 L43.5,57.5 C43.5,62 46,64.2 47.5,64.2 C49.5,64.2 52,62.2 52,56 L52,24 L63,24 Z"/>
+</vector>

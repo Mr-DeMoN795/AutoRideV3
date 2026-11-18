@@ -111,11 +111,59 @@ service cloud.firestore {
             && resource.data.get('freeTrialClaimed', false) == true
           )
         )
+      ) || (
+        // Allow applying invitation subscription reward to inviter account
+        isSignedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'subscriptionEndsAt',
+          'expiresAt',
+          'subscriptionActive',
+          'updatedAt'
+        ])
       );
 
 
       // Kept for current failed-signup cleanup behavior.
       allow delete: if isAdmin() || isOwner(userId);
+    }
+
+
+    /*
+     * ============================================================
+     * INVITATION CODES & CLAIMS
+     * ============================================================
+     */
+
+    match /invitation_codes/{code} {
+      // Anyone signed in can read the invitation code to validate it during signup
+      allow read: if isSignedIn();
+
+      // Owner can create their own invitation code document
+      allow create: if isSignedIn()
+        && request.resource.data.get('ownerUid', '') == request.auth.uid;
+
+      // Owner can update their code document (e.g., refreshing subscription currentEndsAt or profile info)
+      // OR an authenticated newly registered user can record their usage of this code
+      allow update: if isSignedIn() && (
+        // Case 1: Owner updating their own code
+        request.resource.data.get('ownerUid', '') == request.auth.uid
+        // Case 2: Invitee updating referral usage info
+        || (
+          // The ownerUid cannot be altered
+          request.resource.data.get('ownerUid', '') == resource.data.get('ownerUid', '')
+          // Only referral tracking and currentEndsAt fields can be updated by invitee
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'usedBy',
+            'referrals',
+            'usedCount',
+            'lastUsedAt',
+            'currentEndsAt',
+            'updatedAt'
+          ])
+        )
+      );
+
+      allow delete: if isAdmin();
     }
 
 

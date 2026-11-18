@@ -35,14 +35,14 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:launchMode="singleInstance"
-            android:theme="@android:style/Theme.NoTitleBar" />
+            android:theme="@style/Theme.MyApplication" />
 
         <activity
             android:name=".DisabledActivity"
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:launchMode="singleInstance"
-            android:theme="@android:style/Theme.NoTitleBar" />
+            android:theme="@style/Theme.MyApplication" />
 
         <service
             android:name="com.example.service.ProductShellAccessibilityService"

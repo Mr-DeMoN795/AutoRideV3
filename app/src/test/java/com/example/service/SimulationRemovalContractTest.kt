@@ -23,7 +23,7 @@ import java.io.File
  *  - source-of-truth (the simulation wiring no longer exists in production).
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class SimulationRemovalContractTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 

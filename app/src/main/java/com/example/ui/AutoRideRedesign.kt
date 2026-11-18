@@ -1,6 +1,13 @@
 package com.example.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +32,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -52,9 +61,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import com.example.account.InvitationCodeHelper
 import androidx.compose.ui.res.dimensionResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -69,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.service.ProtectionIssue
 import com.example.service.SubscriptionStatus
 import com.example.service.TaxiApp
 
@@ -317,7 +332,7 @@ fun AutoRideHomeScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = t("اضغط هنا لإلغاء قيود توفير البطارية وضمان استمرار الخدمة.", "Tap to disable battery restrictions and keep AutoRide active."),
+                                text = t("اضغط هنا لاختيار وضع 'غير مقيد' وضمان استمرار الخدمة.", "Tap to set battery to 'Unrestricted' and keep AutoRide active."),
                                 color = Muted,
                                 fontSize = 11.5.sp
                             )
@@ -339,13 +354,13 @@ fun AutoRideHomeScreen(
         item {
             SectionCard(title = t("تطبيق التكسي", "Taxi App"), subtitle = t("اختر تطبيقاً واحداً", "Select one taxi app to work with.")) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProviderTile("J", t("جيني", "Jeeny"), selectedTaxi == TaxiApp.JEENY, Modifier.weight(1f)) {
+                    ProviderTile(R.drawable.ic_jeeny_brand, t("جيني", "Jeeny"), selectedTaxi == TaxiApp.JEENY, Modifier.weight(1f)) {
                         onTaxiSelected(TaxiApp.JEENY)
                     }
-                    ProviderTile("P", t("بترا رايد", "Petra Ride"), selectedTaxi == TaxiApp.PETRA_RIDE, Modifier.weight(1f)) {
+                    ProviderTile(R.drawable.ic_petra_brand, t("بترا رايد", "Petra Ride"), selectedTaxi == TaxiApp.PETRA_RIDE, Modifier.weight(1f)) {
                         onTaxiSelected(TaxiApp.PETRA_RIDE)
                     }
-                    ProviderTile("▦", t("كل التطبيقات", "All Supported"), selectedTaxi == TaxiApp.ALL_SUPPORTED, Modifier.weight(1f)) {
+                    ProviderTile(R.drawable.ic_all_supported_brand, t("كل التطبيقات", "All Supported"), selectedTaxi == TaxiApp.ALL_SUPPORTED, Modifier.weight(1f)) {
                         onTaxiSelected(TaxiApp.ALL_SUPPORTED)
                     }
                 }
@@ -459,19 +474,38 @@ private fun SectionCard(title: String, subtitle: String, content: @Composable ()
 }
 
 @Composable
-private fun ProviderTile(mark: String, label: String, selectedValue: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ProviderTile(
+    @DrawableRes iconRes: Int,
+    label: String,
+    selectedValue: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
     val tileHeight = dimensionResource(R.dimen.tile_height)
     Card(
         modifier = modifier.height(tileHeight).semantics { selected = selectedValue; role = Role.RadioButton }.clickable(onClick = onClick),
         colors = CardDefaults.cardColors(if (selectedValue) Color(0xFF3A2A09) else CardRaised),
         border = BorderStroke(if (selectedValue) 2.dp else 1.dp, if (selectedValue) Gold else Color(0xFF2A343C)),
-        shape = RoundedCornerShape(15.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
-        Column(Modifier.fillMaxSize().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text(mark, color = if (selectedValue) Ink else Color.White, fontWeight = FontWeight.Black, fontSize = 21.sp,
-                modifier = Modifier.background(if (selectedValue) Gold else Color(0xFF343D44), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp))
-            Spacer(Modifier.height(7.dp))
-            Text(label, color = Color.White, fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2)
+        Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = label,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                label,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = if (selectedValue) FontWeight.Bold else FontWeight.Normal,
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
         }
     }
 }
@@ -822,7 +856,6 @@ private fun CleanCacheActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .clickable(onClick = onCleanClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -897,11 +930,13 @@ fun AutoRideProfileScreen(
     subscriptionRemaining: String,
     onBack: () -> Unit,
     onResubscribe: () -> Unit = {},
+    invitationCode: String = "",
     onJoinGroup: () -> Unit,
     onSupport: () -> Unit,
     onLogoutConfirmed: () -> Unit
 ) {
     fun t(ar: String, en: String) = if (isArabic) ar else en
+    val context = LocalContext.current
     var confirmLogout by remember { mutableStateOf(false) }
     val verticalMargin = dimensionResource(R.dimen.screen_vertical_margin)
     val cardSpacing = dimensionResource(R.dimen.card_spacing)
@@ -912,8 +947,145 @@ fun AutoRideProfileScreen(
             SectionCard(t("معلومات الحساب", "Account Information"), "") {
                 ProfileValueRow(t("معرف الحساب", "Account ID"), accountId.ifBlank { "—" })
                 ProfileValueRow(t("رقم الهاتف", "Phone Number"), phone.ifBlank { "—" })
-                if (email.isNotBlank() && !email.endsWith("@autoride.app")) {
-                    ProfileValueRow(t("البريد الإلكتروني", "Email Address"), email)
+            }
+        }
+        if (invitationCode.isNotBlank()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(CardDark),
+                    border = BorderStroke(1.dp, Gold.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("invitation_code_card")
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                tint = Gold,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = t("دعوة الأصدقاء (اكسب 3 أيام)", "Invite Friends (Earn 3 Days)"),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    text = t(
+                                        "شارك رمزك مع أصدقائك، وعند تسجيلهم ستحصل على 3 أيام اشتراك إضافية!",
+                                        "Share your code with friends. When they register, you receive 3 bonus days of subscription!"
+                                    ),
+                                    color = Muted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+
+                        // Code Display Container with Copy & Share Actions
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(CardRaised, RoundedCornerShape(12.dp))
+                                .border(1.dp, Gold.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = t("رمز الدعوة الخاص بك", "Your Invitation Code"),
+                                    color = Muted,
+                                    fontSize = 11.sp
+                                )
+                                Text(
+                                    text = invitationCode,
+                                    color = Gold,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 2.sp
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                var isCopied by remember { mutableStateOf(false) }
+                                androidx.compose.runtime.LaunchedEffect(isCopied) {
+                                    if (isCopied) {
+                                        kotlinx.coroutines.delay(2000)
+                                        isCopied = false
+                                    }
+                                }
+
+                                // Copy Button
+                                IconButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        val clip = ClipData.newPlainText("Auto Ride Invite Code", invitationCode)
+                                        clipboard.setPrimaryClip(clip)
+                                        isCopied = true
+                                        Toast.makeText(
+                                            context,
+                                            t("تم نسخ رمز الدعوة", "Invitation code copied"),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .background(Gold.copy(alpha = 0.15f), RoundedCornerShape(10.dp))
+                                        .testTag("copy_invite_code_button")
+                                ) {
+                                    if (isCopied) {
+                                        Icon(
+                                            imageVector = Icons.Default.Done,
+                                            contentDescription = t("تم النسخ", "Copied"),
+                                            tint = Success,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_copy),
+                                            contentDescription = t("نسخ", "Copy"),
+                                            tint = Gold,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                // Share Button
+                                IconButton(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(
+                                                Intent.EXTRA_TEXT,
+                                                InvitationCodeHelper.shareMessage(invitationCode, isArabic)
+                                            )
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(shareIntent, t("مشاركة رمز الدعوة", "Share Invitation Code"))
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .background(Gold, RoundedCornerShape(10.dp))
+                                        .testTag("share_invite_code_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = t("مشاركة", "Share"),
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1197,6 +1369,139 @@ fun HuaweiAppLaunchGuideDialog(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(text = t("إغلاق", "Close"), color = Muted, fontSize = 13.sp)
+            }
+        }
+    )
+}
+
+@Composable
+fun ProtectionIssueDialog(
+    issue: ProtectionIssue,
+    isArabic: Boolean,
+    onDismiss: () -> Unit,
+    onFix: () -> Unit
+) {
+    fun t(ar: String, en: String) = if (isArabic) ar else en
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp)
+            .border(1.dp, Gold, RoundedCornerShape(20.dp)),
+        containerColor = CardDark,
+        shape = RoundedCornerShape(20.dp),
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .background(Color(0xFF3D1E1E), CircleShape)
+                    .border(1.5.dp, Danger, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = Danger,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = issue.localizedTitle(isArabic),
+                color = Color.White,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = issue.localizedDescription(isArabic),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    textAlign = if (isArabic) TextAlign.Right else TextAlign.Left
+                )
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E252C)),
+                    border = BorderStroke(1.dp, Color(0xFF2E3A45)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = null,
+                                tint = Gold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = t("طريقة الحل السريع:", "Direct Fix:"),
+                                color = Gold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            )
+                        }
+                        Text(
+                            text = issue.localizedFixHint(isArabic),
+                            color = Muted,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onFix,
+                colors = ButtonDefaults.buttonColors(containerColor = Gold),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = null,
+                    tint = Color(0xFF1E1708),
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = t("إصلاح الآن", "Fix Now"),
+                    color = Color(0xFF1E1708),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = t("إغلاق", "Dismiss"),
+                    color = Muted,
+                    fontSize = 13.sp
+                )
             }
         }
     )

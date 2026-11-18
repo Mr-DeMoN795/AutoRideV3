@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+  <!-- Royal Blue Squircle Background -->
+  <path
+      android:fillColor="#0D52BA"
+      android:pathData="M24,0 L72,0 C85.25,0 96,10.75 96,24 L96,72 C96,85.25 85.25,96 72,96 L24,96 C10.75,96 0,85.25 0,72 L0,24 C0,10.75 10.75,0 24,0 Z"/>
+
+  <!-- Centered Bold White Letter P -->
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:fillType="evenOdd"
+      android:pathData="M33,24 L55,24 C62.5,24 67,29 67,38 C67,47 62.5,52 55,52 L44.5,52 L44.5,74 L33,74 Z M44.5,33.5 L44.5,42.5 L54,42.5 C56.8,42.5 58.8,41 58.8,38 C58.8,35 56.8,33.5 54,33.5 Z"/>
+</vector>

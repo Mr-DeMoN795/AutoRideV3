@@ -5,21 +5,30 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,24 +37,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.service.BatteryOptimizationStatus
 import com.example.service.DiagnosticSnapshot
-import com.example.service.ClickDiagnosticResult
+import com.example.service.DiagnosticStatus
 import com.example.service.EvidenceStatus
+import com.example.service.FinalTaxiActionDiagnostic
 import com.example.service.LastTaxiScanDiagnostic
 import com.example.service.LastTaxiScanDiagnostics
 import com.example.service.RuleDiagnosticResult
 import com.example.service.ServiceDiagnostics
 import com.example.service.ServiceHealth
-import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
+import com.example.service.TaxiDiagnosticProvider
+import com.example.service.TaxiScanFailureReason
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 private val HealthCardDark = Color(0xFF151B20)
+private val HealthSurfaceInner = Color(0xFF1C242B)
 private val HealthGold = Color(0xFFF5B82E)
 private val HealthMuted = Color(0xFF8E9BAE)
 private val HealthSuccess = Color(0xFF10B981)
@@ -69,17 +83,24 @@ fun ServiceHealthCard(
             }
         )
     }
-    var taxiDiagnostic by remember { mutableStateOf(LastTaxiScanDiagnostics.current) }
+    val lastScan by LastTaxiScanDiagnostics.state.collectAsState()
+    var scanReportCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000L)
             try {
                 snapshot = ServiceDiagnostics.capture(context)
-                taxiDiagnostic = LastTaxiScanDiagnostics.current
             } catch (_: Throwable) {
                 // Fail-open: keep current or null
             }
+        }
+    }
+
+    LaunchedEffect(scanReportCopied) {
+        if (scanReportCopied) {
+            delay(2_000L)
+            scanReportCopied = false
         }
     }
 
@@ -98,22 +119,17 @@ fun ServiceHealthCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = t("صحة الخدمة", "Service Health"),
-                color = Color.White,
+                text = t("حالة الخدمة والحماية", "Service Health"),
+                color = HealthGold,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = t("حالة الفحص المباشر للنظام", "Live diagnostic status"),
-                color = HealthMuted,
-                fontSize = 11.sp
             )
 
             val currentSnapshot = snapshot
             if (currentSnapshot == null) {
                 Text(
-                    text = t("الحالة غير متوفرة", "Status unavailable"),
-                    color = HealthDanger,
+                    text = t("جاري فحص حالة النظام...", "Evaluating system health..."),
+                    color = HealthMuted,
                     fontSize = 13.sp
                 )
             } else {
@@ -159,7 +175,10 @@ fun ServiceHealthCard(
                 if (!currentSnapshot.serviceConnected) {
                     Button(
                         onClick = onAccessibilityFix,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("accessibility_fix_button"),
                         colors = ButtonDefaults.buttonColors(HealthGold)
                     ) {
                         Text(
@@ -173,7 +192,10 @@ fun ServiceHealthCard(
                 if (currentSnapshot.batteryOptimizationStatus == BatteryOptimizationStatus.BatteryOptimizationState.RESTRICTED) {
                     Button(
                         onClick = onBatteryFix,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("battery_fix_button"),
                         colors = ButtonDefaults.buttonColors(HealthGold)
                     ) {
                         Text(
@@ -195,108 +217,185 @@ fun ServiceHealthCard(
                         lineHeight = 16.sp
                     )
                 }
+            }
 
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                color = Color(0xFF28323A)
+            )
+
+            // Last Taxi Scan section
+            Text(
+                text = t("آخر فحص للطلب", "Last Taxi Scan"),
+                color = HealthGold,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            val scan = lastScan
+            if (scan == null) {
                 Text(
-                    text = t("آخر فحص للطلب", "Last Taxi Scan"),
-                    color = HealthGold,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 4.dp)
+                    text = t("لم يتم تسجيل أي فحص لطلب تاكسي بعد.", "No taxi scan recorded yet."),
+                    color = HealthMuted,
+                    fontSize = 13.sp
                 )
+            } else {
+                LastTaxiScanSummary(scan = scan, isArabic = isArabic)
+            }
 
-                val currentTaxiDiagnostic = taxiDiagnostic
-                if (currentTaxiDiagnostic == null) {
-                    Text(
-                        text = t("لم يتم تسجيل أي فحص للطلبات بعد", "No taxi scan recorded yet."),
-                        color = HealthMuted,
-                        fontSize = 12.sp
+            OutlinedButton(
+                onClick = {
+                    val report = LastTaxiScanDiagnostics.generateReport(scan)
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Auto Ride Last Taxi Scan", report))
+                    scanReportCopied = true
+                    Toast.makeText(
+                        context,
+                        t("تم نسخ تقرير الفحص", "Scan report copied"),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("copy_scan_report_button"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, HealthGold.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = HealthSurfaceInner,
+                    contentColor = HealthGold
+                )
+            ) {
+                if (scanReportCopied) {
+                    Icon(
+                        imageVector = Icons.Default.Done,
+                        contentDescription = t("تم النسخ", "Copied"),
+                        tint = HealthSuccess,
+                        modifier = Modifier.size(18.dp)
                     )
                 } else {
-                    LastTaxiScanRows(currentTaxiDiagnostic, isArabic)
-                }
-
-                // Copy latest taxi scan report
-                OutlinedButton(
-                    onClick = {
-                        try {
-                            val report = LastTaxiScanDiagnostics.generateReport()
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("AutoRide Diagnostics", report))
-                            Toast.makeText(
-                                context,
-                                t("تم نسخ تقرير الفحص", "Scan report copied"),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } catch (_: Throwable) {}
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, Color(0xFF28323A))
-                ) {
-                    Text(
-                        text = t("نسخ تقرير الفحص", "Copy Scan Report"),
-                        color = Color.White,
-                        fontSize = 13.sp
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_copy),
+                        contentDescription = t("نسخ تقرير الفحص", "Copy Scan Report"),
+                        tint = HealthGold,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (scanReportCopied) {
+                        t("تم النسخ", "Copied")
+                    } else {
+                        t("نسخ تقرير الفحص", "Copy Scan Report")
+                    },
+                    color = if (scanReportCopied) HealthSuccess else HealthGold,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
 }
 
 @Composable
-private fun LastTaxiScanRows(diagnostic: LastTaxiScanDiagnostic, isArabic: Boolean) {
+private fun LastTaxiScanSummary(
+    scan: LastTaxiScanDiagnostic,
+    isArabic: Boolean
+) {
     fun t(ar: String, en: String) = if (isArabic) ar else en
-    fun words(value: Enum<*>) = value.name.replace('_', ' ')
-    fun evidenceColor(value: EvidenceStatus) = when (value) {
-        EvidenceStatus.FOUND -> HealthSuccess
-        EvidenceStatus.NOT_FOUND -> HealthMuted
-        EvidenceStatus.NOT_REQUIRED -> HealthMuted
-    }
-    fun ruleColor(value: RuleDiagnosticResult) = when (value) {
-        RuleDiagnosticResult.PASS -> HealthSuccess
-        RuleDiagnosticResult.FAIL -> HealthDanger
-        RuleDiagnosticResult.NOT_EVALUATED, RuleDiagnosticResult.NOT_REQUIRED -> HealthMuted
-    }
-    fun clickColor(value: ClickDiagnosticResult) = when (value) {
-        ClickDiagnosticResult.SUCCESS -> HealthSuccess
-        ClickDiagnosticResult.FAILED -> HealthDanger
-        ClickDiagnosticResult.NOT_TRIED -> HealthMuted
-    }
-    fun yesNo(value: Boolean?) = when (value) {
-        true -> t("نعم", "YES")
-        false -> t("لا", "NO")
-        null -> t("لم يفحص", "NOT CHECKED")
-    }
-    val price = diagnostic.priceMinorUnits?.let { String.format(Locale.US, "%.2f JOD", it / 100.0) }
-        ?: t("غير موجود", "NOT FOUND")
-    val eta = diagnostic.etaMinutes?.let { t("$it دقيقة", "$it min") } ?: t("غير موجود", "NOT FOUND")
-    val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(diagnostic.timestampMs))
 
-    HealthStatusRow(t("المزود", "Provider"), diagnostic.provider?.name ?: "—", Color.White)
-    HealthStatusRow(t("الحزمة", "Package"), diagnostic.packageName ?: "—", HealthMuted)
-    HealthStatusRow(t("الفحص", "Scan"), words(diagnostic.scanStatus), if (diagnostic.scanStatus.name == "FAILED") HealthDanger else HealthSuccess)
-    HealthStatusRow(t("قبول", "Accept"), words(diagnostic.acceptStatus), evidenceColor(diagnostic.acceptStatus))
-    HealthStatusRow(t("رفض", "Reject"), words(diagnostic.rejectStatus), evidenceColor(diagnostic.rejectStatus))
-    HealthStatusRow(t("السعر", "Price"), price, if (diagnostic.priceFound) HealthSuccess else HealthMuted)
-    HealthStatusRow(t("مصدر السعر", "Price Source"), diagnostic.priceSource?.name?.replace('_', ' ') ?: "—", HealthMuted)
-    HealthStatusRow(t("الوقت", "ETA"), eta, if (diagnostic.etaFound) HealthSuccess else HealthMuted)
-    HealthStatusRow(t("الدفع", "Payment"), words(diagnostic.paymentMethod), if (diagnostic.paymentMethod.name == "NOT_FOUND") HealthMuted else HealthSuccess)
-    HealthStatusRow(t("حاوية الطلب", "Container"), words(diagnostic.orderContainerStatus), evidenceColor(diagnostic.orderContainerStatus))
-    HealthStatusRow(t("بوابة الحزمة", "Package Gate"), words(diagnostic.packageGate), ruleColor(diagnostic.packageGate))
-    HealthStatusRow(t("شرط السعر", "Price Rule"), words(diagnostic.priceCondition), ruleColor(diagnostic.priceCondition))
-    HealthStatusRow(t("شرط الوقت", "ETA Rule"), words(diagnostic.etaCondition), ruleColor(diagnostic.etaCondition))
-    HealthStatusRow(t("الموقع المحظور", "Blocked Location"), words(diagnostic.blockedLocationCheck), ruleColor(diagnostic.blockedLocationCheck))
-    HealthStatusRow(t("المطابقة", "Matcher"), words(diagnostic.matcherResult), ruleColor(diagnostic.matcherResult))
-    HealthStatusRow(t("الهدف ظاهر", "Target Visible"), yesNo(diagnostic.targetVisible), if (diagnostic.targetVisible == true) HealthSuccess else HealthMuted)
-    HealthStatusRow(t("الهدف مفعل", "Target Enabled"), yesNo(diagnostic.targetEnabled), if (diagnostic.targetEnabled == true) HealthSuccess else HealthMuted)
-    HealthStatusRow(t("الحدود", "Bounds"), if (diagnostic.targetBoundsValid == true) t("صالحة", "VALID") else if (diagnostic.targetBoundsValid == false) t("غير صالحة", "INVALID") else t("لم تفحص", "NOT CHECKED"), if (diagnostic.targetBoundsValid == true) HealthSuccess else HealthMuted)
-    HealthStatusRow(t("النقر المباشر", "Direct Click"), words(diagnostic.directClick), clickColor(diagnostic.directClick))
-    HealthStatusRow(t("نقر العنصر الأب", "Ancestor Click"), words(diagnostic.ancestorClick), clickColor(diagnostic.ancestorClick))
-    HealthStatusRow(t("نقرة الإيماءة", "Gesture Click"), words(diagnostic.gestureClick), clickColor(diagnostic.gestureClick))
-    HealthStatusRow(t("النتيجة النهائية", "Final Result"), words(diagnostic.finalAction), if (diagnostic.finalAction.name == "NONE") HealthMuted else HealthSuccess)
-    HealthStatusRow(t("سبب الفشل", "Failure Reason"), words(diagnostic.failureReason), if (diagnostic.failureReason.name == "NONE") HealthSuccess else HealthDanger)
-    HealthStatusRow(t("الوقت", "Time"), time, HealthMuted)
+    val providerName = when (scan.provider) {
+        TaxiDiagnosticProvider.JEENY -> t("جيني (Jeeny)", "Jeeny")
+        TaxiDiagnosticProvider.PETRA -> t("بترا رايد (Petra)", "Petra Ride")
+        null -> t("غير معروف", "Unknown")
+    }
+
+    val (scanLabel, scanColor) = when (scan.scanStatus) {
+        DiagnosticStatus.COMPLETE -> Pair(t("مكتمل", "Complete"), HealthSuccess)
+        DiagnosticStatus.PARTIAL -> Pair(t("جزئي", "Partial"), HealthWarning)
+        DiagnosticStatus.FAILED -> Pair(t("فشل", "Failed"), HealthDanger)
+    }
+
+    val priceLabel = scan.priceMinorUnits?.let {
+        String.format(Locale.US, "%.2f JOD", it / 100.0)
+    } ?: t("غير موجود", "Not Found")
+
+    val etaLabel = scan.etaMinutes?.let {
+        if (isArabic) "$it دقيقة" else "$it min"
+    } ?: t("غير موجود", "Not Found")
+
+    val acceptColor = evidenceColor(scan.acceptStatus)
+    val rejectColor = evidenceColor(scan.rejectStatus)
+
+    val (matcherLabel, matcherColor) = when (scan.matcherResult) {
+        RuleDiagnosticResult.PASS -> Pair(t("مطابق", "PASS"), HealthSuccess)
+        RuleDiagnosticResult.FAIL -> Pair(t("غير مطابق", "FAIL"), HealthWarning)
+        RuleDiagnosticResult.NOT_EVALUATED -> Pair(t("لم يُقيّم", "Not Evaluated"), HealthMuted)
+        RuleDiagnosticResult.NOT_REQUIRED -> Pair(t("غير مطلوب", "Not Required"), HealthMuted)
+    }
+
+    val (actionLabel, actionColor) = when (scan.finalAction) {
+        FinalTaxiActionDiagnostic.ACCEPT -> Pair(t("قبول (Accept)", "ACCEPT"), HealthSuccess)
+        FinalTaxiActionDiagnostic.REJECT -> Pair(t("رفض (Reject)", "REJECT"), HealthWarning)
+        FinalTaxiActionDiagnostic.NONE -> Pair(t("لا يوجد", "NONE"), HealthMuted)
+    }
+
+    val timeFormat = java.text.SimpleDateFormat("HH:mm:ss Z", Locale.getDefault())
+    val formattedTime = timeFormat.format(java.util.Date(scan.timestampMs))
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(HealthSurfaceInner, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        HealthStatusRow(t("وقت الفحص", "Scan Time"), formattedTime, HealthGold)
+        HealthStatusRow(t("التطبيق", "Provider"), providerName, Color.White)
+        HealthStatusRow(t("حالة الفحص", "Scan Status"), scanLabel, scanColor)
+        HealthStatusRow(
+            t("السعر", "Price"),
+            priceLabel,
+            if (scan.priceFound) HealthSuccess else HealthMuted
+        )
+        HealthStatusRow(
+            t("الوقت المقدر", "ETA"),
+            etaLabel,
+            if (scan.etaFound) HealthSuccess else HealthMuted
+        )
+        HealthStatusRow(
+            t("زر القبول", "Accept Button"),
+            evidenceLabel(scan.acceptStatus, isArabic),
+            acceptColor
+        )
+        HealthStatusRow(
+            t("زر الرفض", "Reject Button"),
+            evidenceLabel(scan.rejectStatus, isArabic),
+            rejectColor
+        )
+        HealthStatusRow(t("نتيجة الشروط", "Matcher"), matcherLabel, matcherColor)
+        HealthStatusRow(t("الإجراء النهائي", "Final Action"), actionLabel, actionColor)
+
+        if (scan.failureReason != TaxiScanFailureReason.NONE) {
+            HealthStatusRow(
+                t("السبب", "Reason"),
+                scan.failureReason.name.replace('_', ' '),
+                HealthDanger
+            )
+        }
+    }
+}
+
+private fun evidenceLabel(status: EvidenceStatus, isArabic: Boolean): String = when (status) {
+    EvidenceStatus.FOUND -> if (isArabic) "✓ موجود" else "✓ Found"
+    EvidenceStatus.NOT_FOUND -> if (isArabic) "✗ غير موجود" else "✗ Not Found"
+    EvidenceStatus.NOT_REQUIRED -> if (isArabic) "غير مطلوب" else "Not Required"
+}
+
+private fun evidenceColor(status: EvidenceStatus): Color = when (status) {
+    EvidenceStatus.FOUND -> HealthSuccess
+    EvidenceStatus.NOT_FOUND -> HealthDanger
+    EvidenceStatus.NOT_REQUIRED -> HealthMuted
 }
 
 @Composable
@@ -308,21 +407,21 @@ private fun HealthStatusRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 36.dp)
-            .padding(vertical = 4.dp),
+            .heightIn(min = 32.dp)
+            .padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             color = Color.White,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f)
         )
         Text(
             text = statusText,
             color = statusColor,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Bold
         )
     }

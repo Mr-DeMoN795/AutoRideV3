@@ -214,18 +214,14 @@ class LastTaxiScanDiagnosticTest {
             .forEach { assertFalse("report contains $it", report.contains(it)) }
     }
 
-    @Test fun `Service Health contains English scan labels and empty state`() {
+    @Test fun `Service Health contains restored scan section and copy report button`() {
         val source = File("src/main/java/com/example/ui/ServiceHealthCard.kt").readText()
         assertTrue(source.contains("Last Taxi Scan"))
-        assertTrue(source.contains("No taxi scan recorded yet."))
         assertTrue(source.contains("Copy Scan Report"))
-    }
-
-    @Test fun `Service Health contains Arabic scan labels and empty state`() {
-        val source = File("src/main/java/com/example/ui/ServiceHealthCard.kt").readText()
         assertTrue(source.contains("آخر فحص للطلب"))
-        assertTrue(source.contains("لم يتم تسجيل أي فحص للطلبات بعد"))
         assertTrue(source.contains("نسخ تقرير الفحص"))
+        assertTrue(source.contains("Service Health"))
+        assertTrue(source.contains("حالة الخدمة والحماية"))
     }
 
     private fun failed(
@@ -244,4 +240,21 @@ class LastTaxiScanDiagnosticTest {
         container,
         PaymentMethodDiagnostic.NOT_FOUND
     )
+
+    @Test fun `copy report includes Top Card Candidates section when populated without leaking PII`() {
+        val diagnostic = success().copy(
+            failureReason = TaxiScanFailureReason.REJECT_NOT_FOUND,
+            topCardCandidates = listOf(
+                "id=- click=Y b=[56,920,168,1032]",
+                "id=btn_close click=Y b=[56,920,168,1032] lbl=\"close\""
+            )
+        )
+        val report = LastTaxiScanDiagnostics.generateReport(diagnostic)
+        assertTrue(report.contains("Top Card Candidates:"))
+        assertTrue(report.contains("- id=- click=Y b=[56,920,168,1032]"))
+        assertTrue(report.contains("- id=btn_close click=Y b=[56,920,168,1032] lbl=\"close\""))
+        val lower = report.lowercase()
+        listOf("passenger", "phone", "pickup", "destination", "street", "coordinate", "firebase", "token", "secret")
+            .forEach { assertFalse("report contains $it", lower.contains(it)) }
+    }
 }

@@ -13,7 +13,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [36])
 class PostAcceptNavigationUserToggleTest {
     private lateinit var context: Context
 

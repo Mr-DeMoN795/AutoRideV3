@@ -27,7 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class JeenyAcceptConfirmationTest {
 
     private val defaultOrder = OrderSnapshot(
@@ -1233,5 +1233,79 @@ class JeenyAcceptConfirmationTest {
         // 5. Stale event source was NOT processed in this callback; no second Accept was dispatched
         assertEquals(0, service.acceptConfirmationCount)
         assertNull(service.lastConfirmedAcceptOrderKey)
+    }
+
+    @Test
+    fun `54 lingering same offer after ACTION_CLICK triggers one gesture retry at 200ms and retains pending`() {
+        val service = ProductShellAccessibilityService()
+        val fullRoot = createValidNode("Container")
+        val card = createValidNode("Card", bounds = Rect(50, 50, 500, 600))
+        val acceptNode = createValidNode("قبول العرض", bounds = Rect(100, 100, 400, 200))
+        val etaNode = createValidNode("5 mins", bounds = Rect(100, 210, 300, 250))
+        val priceNode = createValidNode("3.50 JOD", bounds = Rect(100, 260, 300, 300))
+
+        val parentMap = mapOf(
+            card to fullRoot,
+            acceptNode to card,
+            etaNode to card,
+            priceNode to card
+        )
+        val childrenMap = mapOf(
+            fullRoot to listOf(card),
+            card to listOf(acceptNode, priceNode, etaNode)
+        )
+
+        val dispatchResult = service.executeJeenyAction(
+            target = acceptNode,
+            actionType = JeenyActionType.ACCEPT,
+            order = defaultOrder,
+            orderContainer = card,
+            nowMs = 1000L,
+            performNodeClick = { true },
+            getParent = { parentMap[it] }
+        )
+        assertEquals(ActionDispatchResult.DIRECT_NODE, dispatchResult)
+        assertTrue(service.pendingJeenyAction!!.dispatchedViaNodeClick)
+        assertFalse(service.pendingJeenyAction!!.gestureRetryDispatched)
+
+        var gestureRetries = 0
+        // Before 200 ms: no retry yet
+        val earlyOutcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1100L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it].orEmpty() },
+            getParent = { parentMap[it] },
+            dispatchGestureRetry = { gestureRetries++; true }
+        )
+        assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, earlyOutcome)
+        assertEquals(0, gestureRetries)
+
+        // At 200 ms: same offer still on screen -> fires one gesture retry
+        val retryOutcome = service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1220L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it].orEmpty() },
+            getParent = { parentMap[it] },
+            dispatchGestureRetry = { gestureRetries++; true }
+        )
+        assertEquals(PendingAcceptOutcome.SAME_OFFER_RETAINED, retryOutcome)
+        assertEquals(1, gestureRetries)
+        assertTrue(service.pendingJeenyAction!!.gestureRetryDispatched)
+
+        // Subsequent events: does NOT spam additional retries
+        service.handleJeenyPendingAccept(
+            event = null,
+            settings = defaultSettings,
+            nowMs = 1450L,
+            getRoot = { fullRoot },
+            getChildren = { childrenMap[it].orEmpty() },
+            getParent = { parentMap[it] },
+            dispatchGestureRetry = { gestureRetries++; true }
+        )
+        assertEquals(1, gestureRetries)
     }
 }

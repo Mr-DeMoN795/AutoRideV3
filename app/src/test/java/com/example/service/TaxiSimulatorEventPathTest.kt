@@ -18,7 +18,7 @@ import org.robolectric.annotation.Config
 /** Android event -> acquisition -> unchanged scan/parse/match -> ACTION_CLICK integration.
  * Nodes are Robolectric fixtures; installed simulator APK/device runs are a separate validation. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class TaxiSimulatorEventPathTest {
     private lateinit var service: ProductShellAccessibilityService
     private lateinit var context: Context

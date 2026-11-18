@@ -74,9 +74,44 @@ object DeviceProtectionHelper {
         }
     }
 
+    @Volatile
+    private var batteryAutoSelectExpiryMs: Long = 0L
+
+    fun armBatteryAutoSelect(durationMs: Long = 45_000L) {
+        batteryAutoSelectExpiryMs = android.os.SystemClock.elapsedRealtime() + durationMs
+    }
+
+    fun isBatteryAutoSelectArmed(): Boolean {
+        return android.os.SystemClock.elapsedRealtime() <= batteryAutoSelectExpiryMs
+    }
+
+    fun disarmBatteryAutoSelect() {
+        batteryAutoSelectExpiryMs = 0L
+    }
+
     @SuppressLint("BatteryLife")
     fun requestBatteryOptimizationExemption(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+
+        armBatteryAutoSelect(45_000L)
+
+        val isArabic = try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val defaultLang = if ((context.resources.configuration.locales.get(0)?.language ?: java.util.Locale.getDefault().language).startsWith("ar")) "ar" else "en"
+            (prefs.getString("app_lang", defaultLang) ?: defaultLang) == "ar"
+        } catch (_: Throwable) {
+            false
+        }
+
+        try {
+            val toastMsg = if (isArabic) {
+                "اختر وضع 'غير مقيد' (Unrestricted) لضمان استمرار عمل التطبيق في الخلفية"
+            } else {
+                "Select 'Unrestricted' battery mode to keep Auto Ride active"
+            }
+            android.widget.Toast.makeText(context.applicationContext, toastMsg, android.widget.Toast.LENGTH_LONG).show()
+        } catch (_: Throwable) {}
+
         val pkg = context.packageName
         val intents = listOf(
             Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {

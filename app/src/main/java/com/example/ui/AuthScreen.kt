@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -124,6 +125,7 @@ fun AuthScreen(
     var phoneInput by rememberSaveable { mutableStateOf("") }
     var passwordInput by rememberSaveable { mutableStateOf("") }
     var passwordConfirmInput by rememberSaveable { mutableStateOf("") }
+    var inviteCodeInput by rememberSaveable { mutableStateOf("") }
     var isPasswordVisible by rememberSaveable { mutableStateOf(false) }
     var selectedCountryCode by rememberSaveable { mutableStateOf(prefs.getString("selected_country_code", "") ?: "") }
 
@@ -695,6 +697,53 @@ fun AuthScreen(
                             )
                         )
 
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        // OPTIONAL INVITATION CODE
+                        Text(
+                            text = t("رمز الدعوة (اختياري)", "Invitation Code (Optional)"),
+                            color = Color.LightGray,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Start
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        OutlinedTextField(
+                            value = inviteCodeInput,
+                            onValueChange = { input ->
+                                if (input.length <= 10) {
+                                    inviteCodeInput = input.uppercase()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("invite_code_input"),
+                            shape = RoundedCornerShape(12.dp),
+                            placeholder = { Text(t("مثال: K9X2P4", "Ex: K9X2P4"), color = Color.DarkGray) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                capitalization = KeyboardCapitalization.Characters
+                            ),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    tint = Color.Gray
+                                )
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = primaryColor,
+                                unfocusedBorderColor = dividerColor,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedContainerColor = inputBgColor,
+                                unfocusedContainerColor = inputBgColor
+                            )
+                        )
+
                         Spacer(modifier = Modifier.height(16.dp))
                         Card(
                             colors = CardDefaults.cardColors(containerColor = primaryColor.copy(alpha = 0.15f)),
@@ -758,6 +807,7 @@ fun AuthScreen(
                             }
 
                             val validatedPhone = normalizedPhoneNumber ?: return@Button
+                            val pendingPhone = validatedPhone
 
                             isLoading = true
                             if (isSignUpMode) {
@@ -765,7 +815,7 @@ fun AuthScreen(
                                 val authEmail = "${cleanedDigits}@autoride.app"
 
                                 scope.launch {
-                                    DeviceManager.checkDeviceAssociation(context, authEmail) { outcome, existingEmail ->
+                                    DeviceManager.checkDeviceAssociation(context, authEmail, validatedPhone) { outcome, existingEmail ->
                                         when (outcome) {
                                             DeviceAssociationOutcome.ALLOWED -> {
                                                 deviceEligibilityConfirmed = true
@@ -774,6 +824,7 @@ fun AuthScreen(
                                                     phone = validatedPhone,
                                                     password = passwordInput,
                                                     isDeviceEligible = true,
+                                                    invitationCode = inviteCodeInput.trim().ifBlank { null },
                                                     onSuccess = {
                                                         isLoading = false
                                                         Toast.makeText(
@@ -792,17 +843,10 @@ fun AuthScreen(
                                             DeviceAssociationOutcome.BLOCKED_USED -> {
                                                 isLoading = false
                                                 deviceEligibilityConfirmed = false
-                                                val errMsg = if (existingEmail.isNullOrBlank() || existingEmail.endsWith("@autoride.app")) {
-                                                    t(
-                                                        "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل.",
-                                                        "This device is already registered to an account. Only one account is allowed per device."
-                                                    )
-                                                } else {
-                                                    t(
-                                                        "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل بالحساب: $existingEmail",
-                                                        "This device is already linked to: $existingEmail"
-                                                    )
-                                                }
+                                                val errMsg = t(
+                                                    "عذراً، يُسمح بحساب واحد فقط لكل جهاز! هذا الجهاز مسجل بالفعل.",
+                                                    "This device is already registered to an account. Only one account is allowed per device."
+                                                )
                                                 Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
                                             }
                                             DeviceAssociationOutcome.BLOCKED_UNKNOWN -> {

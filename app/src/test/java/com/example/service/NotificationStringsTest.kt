@@ -19,7 +19,7 @@ import org.robolectric.annotation.Config
  * that produced "Ø£ÙˆØªÙˆ Ø±Ø§ÙŠØ¯" on device), these assertions fail.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class NotificationStringsTest {
 
     private fun context(): Context = ApplicationProvider.getApplicationContext()

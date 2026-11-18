@@ -1015,4 +1015,87 @@ class JeenyFastScanParsingTest {
         assertNull(ProductShellAccessibilityService.parseEtaMinutes(""))
         assertNull(ProductShellAccessibilityService.parseEtaMinutes(null))
     }
+
+    @Test
+    fun `scanJeeny exits BFS early once inline currency fare Accept and ETA match`() {
+        val service = ProductShellAccessibilityService()
+        val settings = com.example.automation.SettingsSnapshot(
+            providerMode = com.example.automation.ProviderMode.JEENY,
+            priceCondition = com.example.automation.PriceCondition(
+                isEnabled = true,
+                comparison = com.example.automation.PriceComparison.GREATER_OR_EQUAL,
+                thresholdMinorUnits = 150
+            ),
+            timeCondition = com.example.automation.TimeCondition(thresholdMinutes = 10),
+            blockedLocations = emptySet(),
+            rejectNonMatching = true,
+            soundOnAccept = false,
+            autoOpenMap = false
+        )
+        val root = AccessibilityNodeInfo.obtain().apply {
+            packageName = ProductShellAccessibilityService.JEENY_PACKAGE
+            isEnabled = true
+            isVisibleToUser = true
+            setBoundsInScreen(Rect(0, 0, 1080, 2200))
+        }
+        val etaNode = AccessibilityNodeInfo.obtain().apply {
+            packageName = ProductShellAccessibilityService.JEENY_PACKAGE
+            text = "3 min"
+            isEnabled = true
+            isVisibleToUser = true
+            setBoundsInScreen(Rect(100, 900, 400, 960))
+        }
+        val fareNode = AccessibilityNodeInfo.obtain().apply {
+            packageName = ProductShellAccessibilityService.JEENY_PACKAGE
+            text = "2.50 JOD"
+            isEnabled = true
+            isVisibleToUser = true
+            setBoundsInScreen(Rect(100, 1000, 400, 1080))
+        }
+        val acceptNode = AccessibilityNodeInfo.obtain().apply {
+            packageName = ProductShellAccessibilityService.JEENY_PACKAGE
+            text = "قبول العرض"
+            isClickable = true
+            isEnabled = true
+            isVisibleToUser = true
+            setBoundsInScreen(Rect(50, 1900, 1030, 2050))
+        }
+        var trailingChildVisited = false
+        val trailingBranch = AccessibilityNodeInfo.obtain().apply {
+            packageName = ProductShellAccessibilityService.JEENY_PACKAGE
+            text = "Extra bottom map overlay"
+            isEnabled = true
+            isVisibleToUser = true
+            setBoundsInScreen(Rect(0, 2100, 1080, 2200))
+        }
+
+        val parents = mapOf(
+            etaNode to root,
+            fareNode to root,
+            acceptNode to root,
+            trailingBranch to root
+        )
+
+        val result = service.scanJeeny(
+            root = root,
+            settings = settings,
+            maxNodes = 256,
+            getChildren = { node ->
+                when (node) {
+                    root -> listOf(etaNode, fareNode, acceptNode, trailingBranch)
+                    trailingBranch -> {
+                        trailingChildVisited = true
+                        emptyList()
+                    }
+                    else -> emptyList()
+                }
+            },
+            getParent = { parents[it] }
+        )
+
+        assertNotNull(result)
+        assertEquals(250, result!!.order.priceMinorUnits)
+        assertEquals(3, result.order.etaMinutes)
+        assertFalse("Expected BFS early exit before visiting trailing nodes", trailingChildVisited)
+    }
 }

@@ -83,14 +83,14 @@ object LoginErrorMapper {
 
     // English user-facing messages (Arabic below). Raw server exception text is
     // NEVER exposed to the user here.
-    private const val EN_INVALID_CREDENTIALS = "The phone number or password is incorrect."
-    private const val EN_USER_NOT_FOUND = "No account was found with this phone number."
+    private const val EN_INVALID_CREDENTIALS = "The email or password is incorrect."
+    private const val EN_USER_NOT_FOUND = "No account was found with this email."
     private const val EN_NETWORK = "Unable to connect to Firebase. Check your internet connection and try again."
     private const val EN_TOO_MANY = "Too many attempts. Please wait and try again."
     private const val EN_GENERIC = "Login failed. Please try again."
 
-    private const val AR_INVALID_CREDENTIALS = "رقم الهاتف أو كلمة المرور غير صحيح."
-    private const val AR_USER_NOT_FOUND = "لم يتم العثور على حساب برقم الهاتف هذا."
+    private const val AR_INVALID_CREDENTIALS = "البريد الإلكتروني أو كلمة المرور غير صحيح."
+    private const val AR_USER_NOT_FOUND = "لم يتم العثور على حساب بهذا البريد الإلكتروني."
     private const val AR_NETWORK = "تعذر الاتصال. تحقق من اتصالك بالإنترنت وحاول مرة أخرى."
     private const val AR_TOO_MANY = "محاولات كثيرة جداً. يرجى الانتظار والمحاولة مرة أخرى."
     private const val AR_GENERIC = "فشل تسجيل الدخول. يرجى المحاولة مرة أخرى."

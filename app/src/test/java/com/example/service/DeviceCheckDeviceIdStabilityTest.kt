@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
  * app-local (SharedPreferences) state.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class DeviceCheckDeviceIdStabilityTest {
 
     private fun context(): Context = ApplicationProvider.getApplicationContext()
