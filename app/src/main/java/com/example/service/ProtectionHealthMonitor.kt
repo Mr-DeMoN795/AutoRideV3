@@ -90,15 +90,20 @@ object ProtectionHealthMonitor {
 
     fun isAccessibilityHealthy(context: Context): Boolean {
         return try {
+            val secureSettingsEnabled = try {
+                val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+                enabled.contains(context.packageName, ignoreCase = true)
+            } catch (_: Throwable) { false }
+
             val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-                ?: return false
-            val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_GENERIC)
+            val enabledServices = am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK) ?: emptyList()
             val serviceListed = enabledServices.any {
                 it.resolveInfo?.serviceInfo?.packageName == context.packageName
             }
-            serviceListed && ProductShellAccessibilityService.isServiceRunning
+
+            secureSettingsEnabled || serviceListed || ProductShellAccessibilityService.isServiceRunning
         } catch (_: Throwable) {
-            false
+            ProductShellAccessibilityService.isServiceRunning
         }
     }
 

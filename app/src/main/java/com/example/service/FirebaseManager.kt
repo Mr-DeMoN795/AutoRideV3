@@ -397,7 +397,7 @@ val prefs = DeviceSessionPrefs.get(context)
                     }
                     handler.postDelayed(timeoutRunnable, 8000)
 
-                    db.collection("users").document(uid).get(Source.SERVER)
+                    db.collection("users").document(uid).get()
                         .addOnCompleteListener { docTask ->
                             if (!hasCompleted) {
                                 hasCompleted = true

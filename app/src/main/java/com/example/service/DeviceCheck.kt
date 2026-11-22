@@ -81,6 +81,20 @@ object DeviceCheck {
 
     /** Fresh authenticated server evidence only; never import legacy registration hints. */
     fun checkIfDeviceUsed(context: Context, onResult: (DeviceEligibility) -> Unit) {
+        val prefs = DeviceSessionPrefs.get(context)
+        val lastCheckMs = prefs.getLong("last_device_verification_timestamp", 0L)
+        val now = System.currentTimeMillis()
+        val debounceWindowMs = 5L * 60 * 1000L // 5 minutes cooldown
+        
+        if (now - lastCheckMs < debounceWindowMs && prefs.contains("device_has_account_created")) {
+            val hasAccount = prefs.getBoolean("device_has_account_created", false)
+            val cachedResult = if (hasAccount) DeviceEligibility.CONFIRMED_USED else DeviceEligibility.CONFIRMED_UNUSED
+            Log.d(TAG, "Device check debounced (within 5 min cooldown). Returning cached eligibility: $cachedResult")
+            onResult(cachedResult)
+            return
+        }
+        prefs.edit().putLong("last_device_verification_timestamp", now).apply()
+
         val firestore = FirebaseManager.firestore
         val auth = FirebaseManager.firebaseAuth
         val deviceId = getPersistentDeviceId(context)
