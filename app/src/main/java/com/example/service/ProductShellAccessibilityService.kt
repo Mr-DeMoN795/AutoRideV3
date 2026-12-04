@@ -622,8 +622,8 @@ class ProductShellAccessibilityService : AccessibilityService() {
         if (!isPetraAcceptNode(target)) return false
         val container = result.orderContainer
         if (TaxiTestIdentity.packageName(container.packageName?.toString()) != PETRA_PACKAGE) return false
-        if (!isPetraOrderContainerNode(container) && !result.semanticContainerEvidence && !isPetraAcceptNode(target)) return false
-        if (!isDescendantOf(target, container, getParent) && !result.semanticContainerEvidence && !isPetraAcceptNode(target)) return false
+        if (!isPetraOrderContainerNode(container) && !result.semanticContainerEvidence) return false
+        if (!isDescendantOf(target, container, getParent) && !result.semanticContainerEvidence) return false
 
         val actionKey = buildPetraActionKey(ACTION_TYPE_ACCEPT, result.order, target)
         if (actionKey == lastPetraActionKey && (nowMs - lastPetraActionAtMs) in 0 until PETRA_DUPLICATE_WINDOW_MS) {
@@ -1669,13 +1669,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val children = if (getChildren != null) {
-                getChildren(node)
+            if (getChildren != null) {
+                val children = getChildren(node)
+                for (child in children) {
+                    pending.add(child)
+                }
             } else {
-                (0 until node.childCount).mapNotNull { node.getChild(it) }
-            }
-            for (child in children) {
-                pending.add(child)
+                val count = node.childCount
+                for (i in 0 until count) {
+                    val child = node.getChild(i)
+                    if (child != null) {
+                        pending.add(child)
+                    }
+                }
             }
         }
 
@@ -2147,6 +2153,9 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         rejectFound = rejectValid
                     )
                 ) {
+                    if (coreConditionsMatch == true) {
+                        break
+                    }
                     if (rejectCandidate == null && acceptCandidate != null) {
                         val acceptParent = getParent(acceptCandidate)
                         if (acceptParent != null) {
@@ -2177,13 +2186,19 @@ class ProductShellAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val children = if (getChildren != null) {
-                getChildren(node)
+            if (getChildren != null) {
+                val children = getChildren(node)
+                for (child in children) {
+                    pending.add(child)
+                }
             } else {
-                (0 until node.childCount).mapNotNull { node.getChild(it) }
-            }
-            for (child in children) {
-                pending.add(child)
+                val count = node.childCount
+                for (i in 0 until count) {
+                    val child = node.getChild(i)
+                    if (child != null) {
+                        pending.add(child)
+                    }
+                }
             }
         }
 
@@ -3694,7 +3709,13 @@ class ProductShellAccessibilityService : AccessibilityService() {
         private const val PREFS_NAME = "taxi_clicker_prefs"
 
         const val JEENY_PACKAGE = "me.com.easytaxista"
+        const val JEENY_BACKGROUND_ACTIVITY = "me.com.easytaxista.ui.ride.backgroundRideOffer.RideBackgroundActivity"
         const val PETRA_PACKAGE = "com.PetraRide_Captain"
+
+        internal fun isRideBackgroundActivityNode(node: AccessibilityNodeInfo): Boolean {
+            val className = node.className?.toString() ?: ""
+            return className.contains("RideBackgroundActivity", ignoreCase = true)
+        }
 
         const val MAX_JEENY_SOURCE_VISITED_NODES = 128
         const val MAX_JEENY_VISITED_NODES = 384
@@ -3862,7 +3883,12 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         val containsPrice = !priceRequired || (priceNode != null && isDescendantOf(priceNode, current, getParent))
                         val containsPickup = pickupAnchor == null || isDescendantOf(pickupAnchor, current, getParent)
                         val containsDestination = destinationAnchor == null || isDescendantOf(destinationAnchor, current, getParent)
-                        if (containsEta && containsPrice && containsPickup && containsDestination) {
+                        val clsName = current.className?.toString() ?: ""
+                        val isActivityOrSheet = isRideBackgroundActivityNode(current) ||
+                                                clsName.contains("BottomSheet", ignoreCase = true) ||
+                                                clsName.contains("ConstraintLayout", ignoreCase = true) ||
+                                                clsName.isEmpty()
+                        if (containsEta && containsPrice && containsPickup && containsDestination && (isActivityOrSheet || depth >= 3)) {
                             return current
                         }
                     }
