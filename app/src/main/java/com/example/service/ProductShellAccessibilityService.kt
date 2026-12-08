@@ -2153,9 +2153,6 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         rejectFound = rejectValid
                     )
                 ) {
-                    if (coreConditionsMatch == true) {
-                        break
-                    }
                     if (rejectCandidate == null && acceptCandidate != null) {
                         val acceptParent = getParent(acceptCandidate)
                         if (acceptParent != null) {
@@ -2401,7 +2398,7 @@ class ProductShellAccessibilityService : AccessibilityService() {
 
         val isTimeSet = automationPrefs.getBoolean("is_time_set", false)
         val timeConditionMinutes = automationPrefs.getInt("time_condition", 0)
-        val timeThreshold = if (isTimeSet && timeConditionMinutes >= 0) timeConditionMinutes else null
+        val timeThreshold = if (isTimeSet && timeConditionMinutes > 0) timeConditionMinutes else null
         val timeCondition = TimeCondition(
             thresholdMinutes = timeThreshold
         )
@@ -2443,24 +2440,16 @@ class ProductShellAccessibilityService : AccessibilityService() {
             Provider.JEENY -> com.example.settings.OrderConditionsPrefs.PREFIX_JEENY
             Provider.PETRA -> com.example.settings.OrderConditionsPrefs.PREFIX_PETRA
         }
-        val isPriceSet = automationPrefs.getBoolean("${prefix}is_price_set", false)
-        val isPriceEnabled = automationPrefs.getBoolean("${prefix}is_price_enabled", true)
-        val isPriceGreater = automationPrefs.getBoolean("${prefix}is_price_greater", true)
-        val priceFloat = automationPrefs.getFloat("${prefix}price_condition", 2.50f)
-        val priceThreshold = if (isPriceSet) convertPriceToMinorUnits(priceFloat) else null
-        val comparison = if (isPriceGreater) PriceComparison.GREATER_OR_EQUAL else PriceComparison.LESS_OR_EQUAL
+        val draft = com.example.settings.OrderConditionsPrefs.readDraft(automationPrefs, prefix)
+        val priceThreshold = if (draft.isPriceSet) convertPriceToMinorUnits(draft.priceFloat) else null
+        val comparison = if (draft.isPriceGreater) PriceComparison.GREATER_OR_EQUAL else PriceComparison.LESS_OR_EQUAL
         val providerPriceCondition = PriceCondition(
-            isEnabled = isPriceEnabled,
+            isEnabled = draft.isPriceEnabled,
             comparison = comparison,
             thresholdMinorUnits = priceThreshold
         )
-
-        val isTimeSet = automationPrefs.getBoolean("${prefix}is_time_set", false)
-        val timeMinutes = automationPrefs.getInt("${prefix}time_condition", 0)
-        val timeThreshold = if (isTimeSet && timeMinutes >= 0) timeMinutes else null
-        val providerTimeCondition = TimeCondition(
-            thresholdMinutes = timeThreshold
-        )
+        val timeThreshold = if (draft.isTimeSet && draft.timeMinutes > 0) draft.timeMinutes else null
+        val providerTimeCondition = TimeCondition(thresholdMinutes = timeThreshold)
 
         return SettingsSnapshot(
             providerMode = base.providerMode,
@@ -3887,6 +3876,11 @@ class ProductShellAccessibilityService : AccessibilityService() {
                         val isActivityOrSheet = isRideBackgroundActivityNode(current) ||
                                                 clsName.contains("BottomSheet", ignoreCase = true) ||
                                                 clsName.contains("ConstraintLayout", ignoreCase = true) ||
+                                                clsName.contains("LinearLayout", ignoreCase = true) ||
+                                                clsName.contains("FrameLayout", ignoreCase = true) ||
+                                                clsName.contains("RelativeLayout", ignoreCase = true) ||
+                                                clsName.contains("ViewGroup", ignoreCase = true) ||
+                                                clsName.contains("View", ignoreCase = true) ||
                                                 clsName.isEmpty()
                         if (containsEta && containsPrice && containsPickup && containsDestination && (isActivityOrSheet || depth >= 3)) {
                             return current

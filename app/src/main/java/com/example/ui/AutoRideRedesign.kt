@@ -18,12 +18,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBox
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
@@ -75,6 +79,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -277,7 +282,11 @@ fun AutoRideHomeScreen(
                         modifier = Modifier.size(68.dp).background(Gold.copy(alpha = .14f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.PlayArrow, null, tint = Gold, modifier = Modifier.size(38.dp))
+                        if (isRunning) {
+                            Box(Modifier.size(22.dp).background(Gold, RoundedCornerShape(4.dp)))
+                        } else {
+                            Icon(Icons.Default.PlayArrow, null, tint = Gold, modifier = Modifier.size(38.dp))
+                        }
                     }
                     Text(t("اوتو رايد", "Auto Ride"), color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -293,7 +302,11 @@ fun AutoRideHomeScreen(
                         ),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, null, tint = Color.White)
+                        if (isRunning) {
+                            Box(Modifier.size(14.dp).background(Color.White, RoundedCornerShape(2.dp)))
+                        } else {
+                            Icon(Icons.Default.PlayArrow, null, tint = Color.White)
+                        }
                         Spacer(Modifier.width(7.dp))
                         Text(
                             if (isRunning) t("إيقاف", "STOP") else t("تشغيل", "RUN"),
@@ -568,6 +581,13 @@ fun BlockedLocationsDraftDialog(
     fun t(ar: String, en: String) = if (isArabic) ar else en
     var draft by remember(initialLocations) { mutableStateOf(initialLocations.toSet()) }
     var input by remember { mutableStateOf("") }
+    fun addPendingLocation() {
+        val value = input.trim()
+        if (value.isNotEmpty() && draft.none { it.equals(value, ignoreCase = true) }) {
+            draft = draft + value
+        }
+        input = ""
+    }
     val dialogMaxWidth = dimensionResource(R.dimen.dialog_max_width)
     val dialogMargin = dimensionResource(R.dimen.dialog_horizontal_margin)
     val listState = rememberLazyListState()
@@ -587,29 +607,28 @@ fun BlockedLocationsDraftDialog(
                         Text(t("المواقع المحظورة", "Blocked Locations"), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, t("إلغاء", "Cancel"), tint = Color.White) }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedTextField(
                             value = input,
                             onValueChange = { input = it },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
                             placeholder = { Text(t("اسم الموقع", "Location name")) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { addPendingLocation() }),
                             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Gold)
                         )
                         Button(
-                            onClick = {
-                                val value = input.trim()
-                                if (value.isNotEmpty()) {
-                                    draft = draft + value
-                                }
-                                input = ""
-                            },
+                            onClick = { addPendingLocation() },
                             colors = ButtonDefaults.buttonColors(containerColor = Gold),
                             shape = RoundedCornerShape(11.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Text(
-                                "ADD",
+                                t("إضافة", "ADD"),
                                 color = Ink,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -624,7 +643,7 @@ fun BlockedLocationsDraftDialog(
                         ) {
                             items(draft.toList().sorted()) { location ->
                                 Row(Modifier.fillMaxWidth().background(CardRaised, RoundedCornerShape(12.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(location, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
+                                    Text(location, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     IconButton(onClick = { draft = draft - location }, modifier = Modifier.size(34.dp)) {
                                         Icon(Icons.Default.Delete, t("إزالة", "Remove"), tint = Danger)
                                     }
@@ -633,7 +652,19 @@ fun BlockedLocationsDraftDialog(
                         }
                         LazyListScrollIndicator(listState, Modifier.align(Alignment.CenterEnd))
                     }
-                    Button(onClick = { onSave(draft) }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(Gold)) {
+                    Button(
+                        onClick = {
+                            val pending = input.trim()
+                            val finalDraft = if (pending.isNotEmpty() && draft.none { it.equals(pending, ignoreCase = true) }) {
+                                draft + pending
+                            } else {
+                                draft
+                            }
+                            onSave(finalDraft)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(Gold)
+                    ) {
                         Text(t("حفظ", "Save"), color = Ink, fontWeight = FontWeight.Bold)
                     }
                     TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(t("إلغاء", "Cancel"), color = Color.White) }
@@ -733,17 +764,23 @@ fun AutoRideOptionsScreen(
         Column(Modifier.fillMaxSize().padding(vertical = verticalMargin).navigationBarsPadding().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(cardSpacing)) {
             ScreenHeader(t("الخيارات", "Options"), t("إعداد اوتو رايد", "Configure Auto Ride"), onBack)
             SectionCard(t("الصلاحيات والحماية", "Permissions & Protection"), t("مطلوبة لعمل اوتو رايد بشكل مستمر دون توقف", "Required for Auto Ride to work continuously without stopping.")) {
-                PermissionStatusRow(Icons.Default.Lock, t("الظهور فوق التطبيقات", "Display Over Apps"), overlayGranted, isArabic, onOverlayFix)
+                PermissionStatusRow(Icons.Default.AccountBox, t("الظهور فوق التطبيقات", "Display Over Apps"), overlayGranted, isArabic, onOverlayFix)
                 PermissionStatusRow(Icons.Default.Person, t("خدمة إمكانية الوصول", "Accessibility Service"), accessibilityGranted, isArabic, onAccessibilityFix)
                 PermissionStatusRow(Icons.Default.Lock, t("إعدادات البطارية (بدون قيود)", "Battery Exemption (Unrestricted)"), batteryGranted, isArabic, onBatteryFix)
                 PermissionStatusRow(Icons.Default.Notifications, t("إشعارات التطبيق", "App Notifications"), notificationsGranted, isArabic, onNotificationsFix)
                 if (com.example.service.DeviceProtectionHelper.hasBrandSpecificOptimization()) {
                     val brand = com.example.service.DeviceProtectionHelper.getDeviceBrand()
                     val brandTitle = com.example.service.DeviceProtectionHelper.getBrandProtectionTitle(brand, isArabic)
+                    val brandDescription = com.example.service.DeviceProtectionHelper.getBrandProtectionDescription(brand, isArabic)
+                    val brandConfigured = remember(showHuaweiGuideDialog, batteryGranted) {
+                        com.example.service.DeviceProtectionHelper.isBrandProtectionConfigured(context)
+                    }
                     ActionSettingsRow(
                         icon = Icons.Default.Settings,
                         title = brandTitle,
-                        actionLabel = if (isArabic) "فتح" else "Open",
+                        subtitle = brandDescription,
+                        actionLabel = if (brandConfigured) t("✓ تم الضبط", "✓ Done") else t("فتح", "Open"),
+                        isConfigured = brandConfigured,
                         onClick = {
                             if (com.example.service.DeviceProtectionHelper.isHuaweiOrHonor()) {
                                 showHuaweiGuideDialog = true
@@ -763,7 +800,7 @@ fun AutoRideOptionsScreen(
                 )
             }
             ServiceHealthCard(isArabic = isArabic, onAccessibilityFix = onAccessibilityFix, onBatteryFix = onBatteryFix)
-            SettingsRow(Icons.Default.Settings, t("تحديث التطبيق", "App Update"), t("الإصدار $versionName", "Version $versionName"), null)
+            SettingsRow(Icons.Default.Info, t("إصدار التطبيق", "App Version"), t("الإصدار $versionName", "Version $versionName"), null)
         }
     }
 }
@@ -772,7 +809,7 @@ fun AutoRideOptionsScreen(
 private fun ScreenHeader(title: String, subtitle: String, onBack: () -> Unit) {
     Box(Modifier.fillMaxWidth().heightIn(min = 62.dp), contentAlignment = Alignment.Center) {
         IconButton(onClick = onBack, modifier = Modifier.size(48.dp).align(Alignment.CenterStart).background(CardRaised, CircleShape)) {
-            Icon(Icons.Default.ArrowBack, "Back", tint = Color.White)
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(title, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
@@ -789,7 +826,7 @@ private fun PermissionStatusRow(
     isArabic: Boolean,
     onFix: () -> Unit
 ) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).clickable(onClick = onFix).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 62.dp).clickable(enabled = !granted, onClick = onFix).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = Gold, modifier = Modifier.size(28.dp))
         Spacer(Modifier.width(13.dp))
         Text(title, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
@@ -809,6 +846,8 @@ private fun ActionSettingsRow(
     icon: ImageVector,
     title: String,
     actionLabel: String,
+    subtitle: String? = null,
+    isConfigured: Boolean = false,
     onClick: () -> Unit
 ) {
     Row(
@@ -821,18 +860,28 @@ private fun ActionSettingsRow(
     ) {
         Icon(icon, null, tint = Gold, modifier = Modifier.size(28.dp))
         Spacer(Modifier.width(13.dp))
-        Text(
-            title,
-            color = Color.White,
-            fontSize = 15.sp,
-            modifier = Modifier.weight(1f),
-            fontWeight = FontWeight.Medium
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = Muted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
         Button(
             onClick = onClick,
             colors = ButtonDefaults.buttonColors(
-                containerColor = CardRaised,
-                contentColor = Gold
+                containerColor = if (isConfigured) Success else CardRaised,
+                contentColor = if (isConfigured) Color.White else Gold
             ),
             shape = RoundedCornerShape(10.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -856,6 +905,7 @@ private fun CleanCacheActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
+            .clickable(onClick = onCleanClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1025,15 +1075,20 @@ fun AutoRideProfileScreen(
                                 // Copy Button
                                 IconButton(
                                     onClick = {
-                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        val clip = ClipData.newPlainText("Auto Ride Invite Code", invitationCode)
-                                        clipboard.setPrimaryClip(clip)
-                                        isCopied = true
-                                        Toast.makeText(
-                                            context,
-                                            t("تم نسخ رمز الدعوة", "Invitation code copied"),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        if (clipboard != null) {
+                                            val clip = ClipData.newPlainText("Auto Ride Invite Code", invitationCode)
+                                            runCatching {
+                                                clipboard.setPrimaryClip(clip)
+                                            }.onSuccess {
+                                                isCopied = true
+                                                Toast.makeText(
+                                                    context,
+                                                    t("تم نسخ رمز الدعوة", "Invitation code copied"),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
                                     },
                                     modifier = Modifier
                                         .size(42.dp)
@@ -1067,9 +1122,11 @@ fun AutoRideProfileScreen(
                                                 InvitationCodeHelper.shareMessage(invitationCode, isArabic)
                                             )
                                         }
-                                        context.startActivity(
-                                            Intent.createChooser(shareIntent, t("مشاركة رمز الدعوة", "Share Invitation Code"))
-                                        )
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent.createChooser(shareIntent, t("مشاركة رمز الدعوة", "Share Invitation Code"))
+                                            )
+                                        }
                                     },
                                     modifier = Modifier
                                         .size(42.dp)
@@ -1096,7 +1153,13 @@ fun AutoRideProfileScreen(
                         Text("♛", color = Gold, fontSize = 24.sp)
                         Spacer(Modifier.width(8.dp))
                         Text(t("اشتراك اوتو رايد", "Auto Ride Subscription"), color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        Text(subscriptionStatus.name.lowercase().replaceFirstChar { it.uppercase() }, color = Color.White, fontSize = 11.sp,
+                        val statusLabel = when (subscriptionStatus) {
+                            SubscriptionStatus.ACTIVE -> t("نشط", "Active")
+                            SubscriptionStatus.EXPIRED -> t("منتهي", "Expired")
+                            SubscriptionStatus.INACTIVE -> t("غير نشط", "Inactive")
+                            else -> t("قيد التحقق", "Unverified")
+                        }
+                        Text(statusLabel, color = Color.White, fontSize = 11.sp,
                             modifier = Modifier.background(if (subscriptionStatus == SubscriptionStatus.ACTIVE) Success else Danger, RoundedCornerShape(9.dp)).padding(horizontal = 9.dp, vertical = 5.dp))
                     }
                     CompositionLocalProvider(
@@ -1224,7 +1287,7 @@ fun HuaweiAppLaunchGuideDialog(
                                     .height(24.dp)
                                     .background(Color(0xFF555048), RoundedCornerShape(12.dp))
                                     .padding(2.dp),
-                                contentAlignment = if (isArabic) Alignment.CenterEnd else Alignment.CenterStart
+                                contentAlignment = androidx.compose.ui.AbsoluteAlignment.CenterLeft
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -1277,7 +1340,7 @@ fun HuaweiAppLaunchGuideDialog(
                                         .height(24.dp)
                                         .background(Color(0xFF2196F3), RoundedCornerShape(12.dp))
                                         .padding(2.dp),
-                                    contentAlignment = if (isArabic) Alignment.CenterStart else Alignment.CenterEnd
+                                    contentAlignment = androidx.compose.ui.AbsoluteAlignment.CenterRight
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -1420,7 +1483,9 @@ fun ProtectionIssueDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
@@ -1464,7 +1529,9 @@ fun ProtectionIssueDialog(
                             text = issue.localizedFixHint(isArabic),
                             color = Muted,
                             fontSize = 12.sp,
-                            lineHeight = 16.sp
+                            lineHeight = 16.sp,
+                            textAlign = if (isArabic) TextAlign.Right else TextAlign.Left,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }

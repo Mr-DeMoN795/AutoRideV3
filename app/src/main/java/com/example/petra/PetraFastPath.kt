@@ -52,7 +52,7 @@ object PetraFastPath {
                     }
                 }
             }
-            if (accept != null && price != null && etaMinutes != null) break
+            if (accept != null && reject != null && price != null && etaMinutes != null) break
             for (index in 0 until node.childCount) {
                 node.getChild(index)?.let(pending::addLast)
             }

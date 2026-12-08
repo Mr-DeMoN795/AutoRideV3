@@ -42,7 +42,18 @@ data class ProtectionIssue(
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     })
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                        )
+                    } catch (_: Exception) {}
+                }
             }
             ProtectionIssueType.OVERLAY -> {
                 try {
@@ -58,7 +69,18 @@ data class ProtectionIssue(
                         context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK
                         })
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                        try {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                }
+                            )
+                        } catch (_: Exception) {}
+                    }
                 }
             }
             ProtectionIssueType.BRAND_PROTECTION -> {
@@ -80,7 +102,18 @@ data class ProtectionIssue(
                         }
                     }
                     context.startActivity(intent)
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            }
+                        )
+                    } catch (_: Exception) {}
+                }
             }
         }
     }
@@ -90,18 +123,13 @@ object ProtectionHealthMonitor {
 
     fun isAccessibilityHealthy(context: Context): Boolean {
         return try {
-            val secureSettingsEnabled = try {
-                val enabled = Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
-                enabled.contains(context.packageName, ignoreCase = true)
-            } catch (_: Throwable) { false }
-
             val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
             val enabledServices = am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK) ?: emptyList()
             val serviceListed = enabledServices.any {
                 it.resolveInfo?.serviceInfo?.packageName == context.packageName
             }
 
-            secureSettingsEnabled || serviceListed || ProductShellAccessibilityService.isServiceRunning
+            serviceListed || ProductShellAccessibilityService.isServiceRunning
         } catch (_: Throwable) {
             ProductShellAccessibilityService.isServiceRunning
         }

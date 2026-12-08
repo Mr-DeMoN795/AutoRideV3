@@ -186,8 +186,10 @@ class OverlayController(
                             isDrag = true
                         }
                         if (isDrag) {
-                            params.x = initialX + dx.toInt()
-                            params.y = initialY + dy.toInt()
+                            val maxX = (context.resources.displayMetrics.widthPixels - container.width.coerceAtLeast(dp(64f))).coerceAtLeast(0)
+                            val maxY = (context.resources.displayMetrics.heightPixels - container.height.coerceAtLeast(dp(64f))).coerceAtLeast(0)
+                            params.x = (initialX + dx.toInt()).coerceIn(0, maxX)
+                            params.y = (initialY + dy.toInt()).coerceIn(0, maxY)
                             try {
                                 windowManager.updateViewLayout(container, params)
                             } catch (_: IllegalArgumentException) {
@@ -512,8 +514,34 @@ class OverlayController(
         val navBarHeightPx = if (navBarId > 0) context.resources.getDimensionPixelSize(navBarId) else dp(56f)
         val initialSafeBottom = maxOf(navBarHeightPx + dp(24f), dp(84f))
 
+        var dinarEditRef: EditText? = null
+        var piastresEditRef: EditText? = null
+        var timeEditRef: EditText? = null
+        lateinit var rootLayout: FrameLayout
+        fun dismissSettingsEditor() {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.hideSoftInputFromWindow(rootLayout.windowToken, 0)
+            dinarEditRef?.clearFocus()
+            piastresEditRef?.clearFocus()
+            timeEditRef?.clearFocus()
+            try {
+                windowManager.removeView(rootLayout)
+            } catch (_: IllegalArgumentException) {
+                // Already detached — safe to continue.
+            }
+            floatingDialogView = null
+        }
+
         // Full screen root layout with bottom inset padding so content is never covered by task navigation buttons
-        val rootLayout = FrameLayout(context).apply {
+        rootLayout = object : FrameLayout(context) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    dismissSettingsEditor()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             setBackgroundColor(Color.parseColor("#99000000")) // Semi-transparent black background
             setPadding(dp(12f), dp(32f), dp(12f), initialSafeBottom)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
@@ -596,10 +624,7 @@ class OverlayController(
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                try {
-                    windowManager.removeView(rootLayout)
-                } catch (_: Exception) {}
-                floatingDialogView = null
+                dismissSettingsEditor()
             }
         }
         titleHeader.addView(titleText)
@@ -614,13 +639,17 @@ class OverlayController(
         var isSeparateEnabled = isSeparateConditionsConfigured
         var selectedCompany = "jeeny"
 
+        fun splitPrice(price: Float): Pair<Int, Int> {
+            val totalCents = kotlin.math.round(price.coerceAtLeast(0f) * 100f).toInt()
+            return Pair(totalCents / 100, totalCents % 100)
+        }
+
         // Unified draft
         var uPriceEnabled = prefs.getBoolean("is_price_enabled", true)
         var uPriceGreater = prefs.getBoolean("is_price_greater", true)
         val defaultPrice = prefs.getFloat("price_condition", 2.50f)
         val isPriceSet = prefs.getBoolean("is_price_set", false)
-        val defaultDinar = defaultPrice.toInt()
-        val defaultQuroosh = Math.round((defaultPrice - defaultDinar) * 100).toInt()
+        val (defaultDinar, defaultQuroosh) = splitPrice(defaultPrice)
         var uDinar = if (isPriceSet) defaultDinar.toString() else ""
         var uQuroosh = if (isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", defaultQuroosh) else ""
         val defaultTime = prefs.getInt("time_condition", 0)
@@ -634,8 +663,7 @@ class OverlayController(
         )
         var jPriceEnabled = jeenyDraft.isPriceEnabled
         var jPriceGreater = jeenyDraft.isPriceGreater
-        val jDinarVal = jeenyDraft.priceFloat.toInt()
-        val jQurooshVal = Math.round((jeenyDraft.priceFloat - jDinarVal) * 100).toInt()
+        val (jDinarVal, jQurooshVal) = splitPrice(jeenyDraft.priceFloat)
         var jDinar = if (jeenyDraft.isPriceSet) jDinarVal.toString() else ""
         var jQuroosh = if (jeenyDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", jQurooshVal) else ""
         var jTime = if (jeenyDraft.isTimeSet) jeenyDraft.timeMinutes.toString() else ""
@@ -647,8 +675,7 @@ class OverlayController(
         )
         var pPriceEnabled = petraDraft.isPriceEnabled
         var pPriceGreater = petraDraft.isPriceGreater
-        val pDinarVal = petraDraft.priceFloat.toInt()
-        val pQurooshVal = Math.round((petraDraft.priceFloat - pDinarVal) * 100).toInt()
+        val (pDinarVal, pQurooshVal) = splitPrice(petraDraft.priceFloat)
         var pDinar = if (petraDraft.isPriceSet) pDinarVal.toString() else ""
         var pQuroosh = if (petraDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", pQurooshVal) else ""
         var pTime = if (petraDraft.isTimeSet) petraDraft.timeMinutes.toString() else ""
@@ -847,7 +874,7 @@ class OverlayController(
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             filters = arrayOf(digitsOnlyFilter, android.text.InputFilter.LengthFilter(3))
             layoutParams = LinearLayout.LayoutParams(fsDp(60f), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
+        }.also { dinarEditRef = it }
         val dinarLine = View(context).apply {
             setBackgroundColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(fsDp(60f), dp(1f))
@@ -902,7 +929,7 @@ class OverlayController(
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             filters = arrayOf(digitsOnlyFilter, android.text.InputFilter.LengthFilter(2))
             layoutParams = LinearLayout.LayoutParams(fsDp(60f), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
+        }.also { piastresEditRef = it }
         val piastresLine = View(context).apply {
             setBackgroundColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(fsDp(60f), dp(1f))
@@ -1048,7 +1075,7 @@ class OverlayController(
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             filters = arrayOf(digitsOnlyFilter, android.text.InputFilter.LengthFilter(3))
             layoutParams = LinearLayout.LayoutParams(fsDp(100f), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
+        }.also { timeEditRef = it }
         val timeLine = View(context).apply {
             setBackgroundColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(fsDp(100f), dp(1f))
@@ -1258,12 +1285,7 @@ class OverlayController(
         }
 
         cancelBtn.setOnClickListener {
-            try {
-                windowManager.removeView(rootLayout)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            }
-            floatingDialogView = null
+            dismissSettingsEditor()
         }
 
         saveBtn.setOnClickListener {
@@ -1278,9 +1300,10 @@ class OverlayController(
             }
 
             fun parseT(timeStr: String, fallbackTime: Int): Pair<Int, Boolean> {
-                val hasInput = timeStr.isNotEmpty()
-                if (!hasInput) return Pair(fallbackTime, false)
-                return Pair(timeStr.toIntOrNull() ?: fallbackTime, true)
+                if (timeStr.isEmpty()) return Pair(fallbackTime, false)
+                val parsed = timeStr.toIntOrNull()
+                if (parsed == null || parsed <= 0) return Pair(0, false)
+                return Pair(parsed, true)
             }
 
             val (parsedUPrice, hasUPrice) = parseP(uDinar, uQuroosh, defaultPrice)
@@ -1337,12 +1360,7 @@ class OverlayController(
             editor.apply()
 
             // Dismiss dialog
-            try {
-                windowManager.removeView(rootLayout)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            }
-            floatingDialogView = null
+            dismissSettingsEditor()
 
             // Show confirmation Toast
             android.widget.Toast.makeText(context, t("تم حفظ الشروط الجديدة بنجاح", "New conditions saved successfully"), android.widget.Toast.LENGTH_SHORT).show()
@@ -1359,17 +1377,7 @@ class OverlayController(
                 val rect = Rect()
                 scrollView.getGlobalVisibleRect(rect)
                 if (!rect.contains(event.x.toInt(), event.y.toInt())) {
-                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-                    imm?.hideSoftInputFromWindow(rootLayout.windowToken, 0)
-                    dinarEdit.clearFocus()
-                    piastresEdit.clearFocus()
-                    timeEdit.clearFocus()
-                    try {
-                        windowManager.removeView(rootLayout)
-                    } catch (_: IllegalArgumentException) {
-                        // Already detached — safe to continue.
-                    }
-                    floatingDialogView = null
+                    dismissSettingsEditor()
                     return@setOnTouchListener true
                 }
             }
@@ -1405,10 +1413,15 @@ class OverlayController(
      * matched to a blocked location and left untouched.
      */
     fun showBlockedLocationPopup(configuredBlockedText: String, matchedOrderText: String) {
+        val isArabic = (context.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
+            .getString("app_lang", "ar") ?: "ar") == "ar"
+        val titleStr = if (isArabic) "تم رصد موقع محظور" else "Blocked Location Detected"
+        val noteStr = if (isArabic) "تم تجاهل هذا الطلب دون أي إجراء." else "This order was left untouched."
+
         if (!Settings.canDrawOverlays(context)) {
             Toast.makeText(
                 context,
-                "Blocked Location Detected\n$configuredBlockedText\nThis order was left untouched.",
+                "$titleStr\n$configuredBlockedText\n$noteStr",
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -1423,6 +1436,7 @@ class OverlayController(
 
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
+                layoutDirection = if (isArabic) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
                 setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
                 val bg = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
@@ -1434,7 +1448,7 @@ class OverlayController(
             }
 
             val title = TextView(context).apply {
-                text = "Blocked Location Detected"
+                text = titleStr
                 setTextColor(Color.parseColor("#EF4444"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -1452,7 +1466,7 @@ class OverlayController(
 
             if (matchedOrderText.isNotBlank() && matchedOrderText != configuredBlockedText) {
                 val matchedText = TextView(context).apply {
-                    text = "Matched: $matchedOrderText"
+                    text = if (isArabic) "المطابق: $matchedOrderText" else "Matched: $matchedOrderText"
                     setTextColor(Color.parseColor("#94A3B8"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setPadding(0, dp(2f), 0, 0)
@@ -1461,7 +1475,7 @@ class OverlayController(
             }
 
             val note = TextView(context).apply {
-                text = "This order was left untouched."
+                text = noteStr
                 setTextColor(Color.parseColor("#CBD5E1"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setPadding(0, dp(4f), 0, 0)

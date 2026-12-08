@@ -25,10 +25,12 @@ object CancelDetector {
             evidence.getBoundsInScreen(evBounds)
             bounds.union(evBounds)
         }
-        bounds.inset(-20, -20)
+        if (!bounds.isEmpty) {
+            bounds.inset(-20, -20)
+        }
         return OrderScope(
             containerNode = acceptNode.parent,
-            scopeRect = bounds,
+            scopeRect = if (bounds.isEmpty) null else bounds,
             acceptNode = acceptNode,
             rootNode = root,
             currentPackage = pkg

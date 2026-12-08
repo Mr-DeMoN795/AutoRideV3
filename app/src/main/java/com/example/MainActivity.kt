@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -136,6 +137,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        com.example.settings.RejectSettings.migrateOnce(this)
         if (TamperDetection.isAppTampered(this)) {
             val intent = Intent(this, TamperedActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -1051,9 +1053,11 @@ fun AutoClickerDashboard(
     val isOverlayEnabled by viewModel.isOverlayEnabled.collectAsState()
     val isBatteryIgnoring by viewModel.isBatteryIgnoring.collectAsState()
     val areNotificationsEnabled by viewModel.areNotificationsEnabled.collectAsState()
+    var waitingForNotificationResult by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
+        waitingForNotificationResult = false
         viewModel.checkPermissions(context)
     }
 
@@ -1139,7 +1143,9 @@ fun AutoClickerDashboard(
                 val intent = Intent(context, ProductShellAccessibilityService::class.java).apply {
                     action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
                 }
-                context.startService(intent)
+                runCatching {
+                    context.startService(intent)
+                }
                 if (resolved.status == SubscriptionStatus.EXPIRED) {
                     Toast.makeText(context, t("تم إيقاف التطبيق لانتهاء الاشتراك!", "App stopped because the subscription expired!"), Toast.LENGTH_LONG).show()
                 }
@@ -1155,7 +1161,7 @@ fun AutoClickerDashboard(
     var postAcceptNavigationEnabled by remember {
         mutableStateOf(PostAcceptNavigationPrefs.isEnabled(context))
     }
-    var rejectWithX by remember { mutableStateOf(prefs.getBoolean("reject_order_with_x", false)) }
+    var rejectWithX by remember { mutableStateOf(RejectSettings.isEnabled(context)) }
 
     // Taxi App chooser: exactly ONE taxi app is active at a time. Defaults to Jeeny when nothing
     // is saved yet (preserves current behavior for existing users after an update).
@@ -1212,6 +1218,7 @@ fun AutoClickerDashboard(
     var showConditionsDialog by remember { mutableStateOf(false) }
     var showBlockedLocationsDialog by remember { mutableStateOf(false) }
     var showPermissionsDialog by remember { mutableStateOf(false) }
+    var isCleaningCache by remember { mutableStateOf(false) }
     var showFullUserProfileScreen by remember { mutableStateOf(false) }
     var profileAccountId by remember { mutableStateOf("") }
     var profilePhone by remember { mutableStateOf("") }
@@ -1263,6 +1270,16 @@ fun AutoClickerDashboard(
     // Check permissions on resume and repair KeepAlive only for an already-active RUN session.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.checkPermissions(context)
+        priceCondition = prefs.getFloat("price_condition", 2.50f)
+        timeCondition = prefs.getInt("time_condition", 0)
+        isPriceEnabled = prefs.getBoolean("is_price_enabled", true)
+        isPriceGreater = prefs.getBoolean("is_price_greater", true)
+        isPriceSet = prefs.getBoolean("is_price_set", false)
+        isTimeSet = prefs.getBoolean("is_time_set", false)
+        isSeparateConditionsEnabled = prefs.getBoolean(
+            com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED,
+            false
+        )
         if (shouldEnsureKeepAliveForActiveSession(
                 ProductShellAccessibilityService.isOverlayActiveFlow.value,
                 KeepAliveService.isKeepAliveRunning
@@ -1277,7 +1294,8 @@ fun AutoClickerDashboard(
 
     // Trigger native permission requests and native-looking custom dialogs sequentially
     LaunchedEffect(isAccessibilityEnabled, isOverlayEnabled, isBatteryIgnoring, areNotificationsEnabled,
-                   hasRequestedNotifications, hasRequestedBattery, hasRequestedOverlay, hasRequestedAccessibility) {
+                   hasRequestedNotifications, hasRequestedBattery, hasRequestedOverlay, hasRequestedAccessibility,
+                   waitingForNotificationResult) {
         
         // 1. Native Notification Permission first (on API 33+)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -1287,10 +1305,13 @@ fun AutoClickerDashboard(
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             if (!hasNotificationPermission && !hasRequestedNotifications) {
                 hasRequestedNotifications = true
+                waitingForNotificationResult = true
                 permissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 return@LaunchedEffect
             }
         }
+
+        if (waitingForNotificationResult) return@LaunchedEffect
         
         // 2. Custom Native-looking Battery Optimization Dialog
         if (!isBatteryIgnoring && !hasRequestedBattery && !showBatteryNativeDialog) {
@@ -1309,6 +1330,13 @@ fun AutoClickerDashboard(
             showAccessibilityNativeDialog = true
             return@LaunchedEffect
         }
+    }
+
+    BackHandler(enabled = showPermissionsDialog) {
+        showPermissionsDialog = false
+    }
+    BackHandler(enabled = showFullUserProfileScreen) {
+        showFullUserProfileScreen = false
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -1334,9 +1362,13 @@ fun AutoClickerDashboard(
                 },
                 onLogoutConfirmed = {
                     showFullUserProfileScreen = false
-                    context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
-                        action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
-                    })
+                    if (isOverlayActiveState || viewModel.isAccessibilityServiceEnabled(context)) {
+                        runCatching {
+                            context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
+                            })
+                        }
+                    }
                     FirebaseManager.logout(context)
                     onLogout()
                 }
@@ -1350,9 +1382,23 @@ fun AutoClickerDashboard(
                 versionName = BuildConfig.VERSION_NAME,
                 onBack = { showPermissionsDialog = false },
                 onOverlayFix = {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                        }
+                    }
                 },
-                onAccessibilityFix = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                onAccessibilityFix = {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                        }
+                    }
+                },
                 onBatteryFix = {
                     DeviceProtectionHelper.requestBatteryOptimizationExemption(context)
                 },
@@ -1367,22 +1413,37 @@ fun AutoClickerDashboard(
                     } else {
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
                     }
-                    context.startActivity(intent)
+                    runCatching {
+                        context.startActivity(intent)
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                        }
+                    }
                 },
                 onCleanCache = {
+                    if (isCleaningCache) return@AutoRideOptionsScreen
+                    isCleaningCache = true
                     coroutineScope.launch(Dispatchers.IO) {
+                        var hadPartialFailure = false
                         try {
                             // 1. مسح محتويات مجلد الكاش المؤقت الداخلي دون حذف المجلد نفسه
                             context.cacheDir?.listFiles()?.forEach { file ->
-                                runCatching { file.deleteRecursively() }
+                                if (!runCatching { file.deleteRecursively() }.getOrElse { false }) {
+                                    hadPartialFailure = true
+                                }
                             }
                             // 2. مسح محتويات كاش الأكواد المؤقت
                             context.codeCacheDir?.listFiles()?.forEach { file ->
-                                runCatching { file.deleteRecursively() }
+                                if (!runCatching { file.deleteRecursively() }.getOrElse { false }) {
+                                    hadPartialFailure = true
+                                }
                             }
                             // 3. مسح محتويات الكاش الخارجي إن وجد
                             context.externalCacheDir?.listFiles()?.forEach { file ->
-                                runCatching { file.deleteRecursively() }
+                                if (!runCatching { file.deleteRecursively() }.getOrElse { false }) {
+                                    hadPartialFailure = true
+                                }
                             }
 
                             // 4. تصفير متحكم الانتظار والاتصالات
@@ -1391,22 +1452,32 @@ fun AutoClickerDashboard(
                                 com.example.service.AllSupportedWaitingController.reset()
                             } catch (_: Throwable) {}
 
-                            // 5. إرسال أمر تنظيف المسار والذاكرة لخدمة إمكانية الوصول
-                            try {
-                                context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
-                                    action = ProductShellAccessibilityService.ACTION_CLEAN_PIPELINE
-                                })
-                            } catch (_: Throwable) {}
+                            // 5. إرسال أمر تنظيف المسار والذاكرة لخدمة إمكانية الوصول فقط إذا كانت مفعّلة
+                            if (viewModel.isAccessibilityServiceEnabled(context)) {
+                                try {
+                                    context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                        action = ProductShellAccessibilityService.ACTION_CLEAN_PIPELINE
+                                    })
+                                } catch (_: Throwable) {}
+                            }
 
                             System.gc()
 
                             // 6. تحديث الصلاحيات وإظهار الـ Toast على الـ Main Thread
                             withContext(Dispatchers.Main) {
                                 viewModel.checkPermissions(context)
-                                val msg = if (appLanguage == "ar") {
-                                    "✓ تم مسح الذاكرة المؤقتة وتحديث الاتصالات بنجاح"
+                                val msg = if (hadPartialFailure) {
+                                    if (appLanguage == "ar") {
+                                        "تم التحديث مع تعذر حذف بعض الملفات المؤقتة"
+                                    } else {
+                                        "Updated with some temporary files in use"
+                                    }
                                 } else {
-                                    "✓ Cache cleared and connections refreshed successfully"
+                                    if (appLanguage == "ar") {
+                                        "✓ تم مسح الذاكرة المؤقتة وتحديث الاتصالات بنجاح"
+                                    } else {
+                                        "✓ Cache cleared and connections refreshed successfully"
+                                    }
                                 }
                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
@@ -1418,6 +1489,10 @@ fun AutoClickerDashboard(
                                     "Updated with some temporary files in use"
                                 }
                                 Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                            }
+                        } finally {
+                            withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                                isCleaningCache = false
                             }
                         }
                     }
@@ -1464,11 +1539,43 @@ fun AutoClickerDashboard(
                                 SoundHelper.playWarningAlert()
                                 return@routeRunToggle
                             }
+                            val conditionsIncomplete = if (isSeparateConditionsEnabled) {
+                                fun isDraftIncomplete(d: com.example.settings.ProviderConditionDraft): Boolean =
+                                    (!d.isPriceSet && d.isPriceEnabled) || !d.isTimeSet
+
+                                when (selectedTaxiApp) {
+                                    TaxiApp.JEENY -> isDraftIncomplete(
+                                        com.example.settings.OrderConditionsPrefs.readDraft(
+                                            prefs,
+                                            com.example.settings.OrderConditionsPrefs.PREFIX_JEENY
+                                        )
+                                    )
+                                    TaxiApp.PETRA_RIDE -> isDraftIncomplete(
+                                        com.example.settings.OrderConditionsPrefs.readDraft(
+                                            prefs,
+                                            com.example.settings.OrderConditionsPrefs.PREFIX_PETRA
+                                        )
+                                    )
+                                    TaxiApp.ALL_SUPPORTED -> {
+                                        val jeenyDraft = com.example.settings.OrderConditionsPrefs.readDraft(
+                                            prefs,
+                                            com.example.settings.OrderConditionsPrefs.PREFIX_JEENY
+                                        )
+                                        val petraDraft = com.example.settings.OrderConditionsPrefs.readDraft(
+                                            prefs,
+                                            com.example.settings.OrderConditionsPrefs.PREFIX_PETRA
+                                        )
+                                        isDraftIncomplete(jeenyDraft) || isDraftIncomplete(petraDraft)
+                                    }
+                                }
+                            } else {
+                                (!isPriceSet && isPriceEnabled) || !isTimeSet
+                            }
                             if (subscriptionState.status == SubscriptionStatus.EXPIRED) {
                                 Toast.makeText(context, t("انتهت مدة اشتراكك", "Your subscription has expired"), Toast.LENGTH_LONG).show()
                             } else if (!SubscriptionUiPolicy.canUseProtectedAutomation(subscriptionState)) {
                                 Toast.makeText(context, t("تعذر التحقق من الاشتراك", "Subscription could not be verified"), Toast.LENGTH_LONG).show()
-                            } else if ((!isPriceSet && isPriceEnabled) || !isTimeSet) {
+                            } else if (conditionsIncomplete) {
                                 Toast.makeText(context, t("يرجى تحديد شروط الطلبات (السعر والوقت) لبدء التشغيل", "Please configure order conditions (price and time) to run"), Toast.LENGTH_LONG).show()
                                 showConditionsDialog = true
                             } else {
@@ -1527,7 +1634,7 @@ fun AutoClickerDashboard(
         // 8a. Native-looking custom permission dialogs (shown sequentially)
         if (showBatteryNativeDialog) {
             NativeStylePermissionDialog(
-                icon = androidx.compose.material.icons.Icons.Default.Notifications,
+                icon = androidx.compose.material.icons.Icons.Default.Lock,
                 title = t("هل تريد السماح لـ اوتو رايد بتجاهل تحسين البطارية؟", "Allow Auto Ride to ignore battery optimizations?"),
                 description = t("يسمح هذا لخدمة اوتو رايد بالعمل باستمرار في الخلفية لضمان التقاط الطلبات بدون انقطاع.", "This allows the Auto Ride service to run continuously in the background to ensure seamless order capture."),
                 allowText = t("سماح", "Allow"),
@@ -1546,7 +1653,7 @@ fun AutoClickerDashboard(
 
         if (showOverlayNativeDialog) {
             NativeStylePermissionDialog(
-                icon = androidx.compose.material.icons.Icons.Default.Notifications,
+                icon = androidx.compose.material.icons.Icons.Default.AccountBox,
                 title = t("هل تريد السماح لـ اوتو رايد بالظهور فوق التطبيقات الأخرى؟", "Allow Auto Ride to display over other apps?"),
                 description = t("يسمح هذا لـ اوتو رايد برسم لوحة التحكم العائمة وبدء وإيقاف الخدمة فوق تطبيق التاكسي.", "This allows Auto Ride to draw the floating control bar and start/stop the service over the taxi app."),
                 allowText = t("سماح", "Allow"),
@@ -1558,10 +1665,14 @@ fun AutoClickerDashboard(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:${context.packageName}")
                     )
-                    try {
+                    runCatching {
                         context.startActivity(intent)
-                    } catch (e: Exception) {
-                        // Fallback
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                            )
+                        }
                     }
                 },
                 onDismiss = {
@@ -1573,7 +1684,7 @@ fun AutoClickerDashboard(
 
         if (showAccessibilityNativeDialog) {
             NativeStylePermissionDialog(
-                icon = androidx.compose.material.icons.Icons.Default.Notifications,
+                icon = androidx.compose.material.icons.Icons.Default.Person,
                 title = t("هل تريد السماح لـ اوتو رايد باستخدام خدمة إمكانية الوصول؟", "Allow Auto Ride to use Accessibility Service?"),
                 description = t("يسمح هذا لـ اوتو رايد بمحاكاة النقرات التلقائية لقبول الطلبات تلقائياً وبأقصى سرعة.", "This allows Auto Ride to simulate automatic clicks to accept orders automatically and at maximum speed."),
                 allowText = t("سماح", "Allow"),
@@ -1582,10 +1693,14 @@ fun AutoClickerDashboard(
                     showAccessibilityNativeDialog = false
                     hasRequestedAccessibility = true
                     val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    try {
+                    runCatching {
                         context.startActivity(intent)
-                    } catch (e: Exception) {
-                        // Fallback
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                            )
+                        }
                     }
                 },
                 onDismiss = {
@@ -1671,8 +1786,11 @@ fun AutoClickerDashboard(
 
     // 3. EDIT CONDITIONS DIALOG
     if (showConditionsDialog) {
-        val currentDinar = priceCondition.toInt()
-        val currentQuroosh = Math.round((priceCondition - currentDinar) * 100).toInt()
+        fun splitPrice(price: Float): Pair<Int, Int> {
+            val totalCents = kotlin.math.round(price.coerceAtLeast(0f) * 100f).toInt()
+            return Pair(totalCents / 100, totalCents % 100)
+        }
+        val (currentDinar, currentQuroosh) = splitPrice(priceCondition)
 
         var tempSeparateEnabled by remember { mutableStateOf(isSeparateConditionsEnabled) }
         var selectedProviderTab by remember { mutableStateOf(com.example.automation.Provider.JEENY) }
@@ -1686,8 +1804,7 @@ fun AutoClickerDashboard(
 
         // 2. Jeeny state
         val jeenyDraft = remember { com.example.settings.OrderConditionsPrefs.readDraft(prefs, com.example.settings.OrderConditionsPrefs.PREFIX_JEENY) }
-        val jeenyDinarVal = jeenyDraft.priceFloat.toInt()
-        val jeenyQurooshVal = Math.round((jeenyDraft.priceFloat - jeenyDinarVal) * 100).toInt()
+        val (jeenyDinarVal, jeenyQurooshVal) = splitPrice(jeenyDraft.priceFloat)
         var jeenyDinar by remember { mutableStateOf(if (jeenyDraft.isPriceSet) jeenyDinarVal.toString() else "") }
         var jeenyQuroosh by remember { mutableStateOf(if (jeenyDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", jeenyQurooshVal) else "") }
         var jeenyTime by remember { mutableStateOf(if (jeenyDraft.isTimeSet) jeenyDraft.timeMinutes.toString() else "") }
@@ -1696,8 +1813,7 @@ fun AutoClickerDashboard(
 
         // 3. Petra state
         val petraDraft = remember { com.example.settings.OrderConditionsPrefs.readDraft(prefs, com.example.settings.OrderConditionsPrefs.PREFIX_PETRA) }
-        val petraDinarVal = petraDraft.priceFloat.toInt()
-        val petraQurooshVal = Math.round((petraDraft.priceFloat - petraDinarVal) * 100).toInt()
+        val (petraDinarVal, petraQurooshVal) = splitPrice(petraDraft.priceFloat)
         var petraDinar by remember { mutableStateOf(if (petraDraft.isPriceSet) petraDinarVal.toString() else "") }
         var petraQuroosh by remember { mutableStateOf(if (petraDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", petraQurooshVal) else "") }
         var petraTime by remember { mutableStateOf(if (petraDraft.isTimeSet) petraDraft.timeMinutes.toString() else "") }
@@ -2220,9 +2336,10 @@ fun AutoClickerDashboard(
                                     }
 
                                     fun parseTime(timeStr: String, fallbackTime: Int): Pair<Int, Boolean> {
-                                        val hasInput = timeStr.isNotEmpty()
-                                        if (!hasInput) return Pair(fallbackTime, false)
-                                        return Pair(timeStr.toIntOrNull() ?: fallbackTime, true)
+                                        if (timeStr.isEmpty()) return Pair(fallbackTime, false)
+                                        val parsed = timeStr.toIntOrNull()
+                                        if (parsed == null || parsed <= 0) return Pair(0, false)
+                                        return Pair(parsed, true)
                                     }
 
                                     val (parsedUnifiedPrice, hasUnifiedPrice) = parsePrice(unifiedDinar, unifiedQuroosh, priceCondition)

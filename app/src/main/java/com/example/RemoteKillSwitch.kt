@@ -115,13 +115,15 @@ object RemoteKillSwitch {
                     val errorMsg = e.message ?: "Unknown error"
                     Log.e(TAG, "Failed to fetch remote kill switch configuration: $errorMsg")
                     
-                    // Show a toast message to the developer to easily diagnose Firestore connection issues
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        android.widget.Toast.makeText(
-                            context,
-                            "Kill Switch Check Failed:\n$errorMsg\n\n(Verify Firestore Security Rules / Connection!)",
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
+                    // Show a toast message to the developer in debug builds to diagnose Firestore connection issues
+                    if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Kill Switch Check Failed:\n$errorMsg\n\n(Verify Firestore Security Rules / Connection!)",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                     onResult(isAppDisabled(context))
                 }
@@ -180,12 +182,14 @@ object RemoteKillSwitch {
                     if (error != null) {
                         val errorMsg = error.message ?: "Unknown error"
                         Log.e(TAG, "Error listening to remote kill switch", error)
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            android.widget.Toast.makeText(
-                                context,
-                                "Kill Switch Real-time Listener Failed:\n$errorMsg\n\n(Verify Firestore Rules!)",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
+                        if ((context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Kill Switch Real-time Listener Failed:\n$errorMsg\n\n(Verify Firestore Rules!)",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                         return@addSnapshotListener
                     }

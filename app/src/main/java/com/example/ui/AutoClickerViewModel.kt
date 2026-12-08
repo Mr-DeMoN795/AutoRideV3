@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.ComponentName
 import android.content.Context
 import android.provider.Settings
 import androidx.lifecycle.ViewModel
@@ -28,7 +29,7 @@ class AutoClickerViewModel : ViewModel() {
 
     fun checkPermissions(context: Context) {
         _isAccessibilityEnabled.value = isAccessibilityServiceEnabled(context)
-        _isOverlayEnabled.value = Settings.canDrawOverlays(context)
+        _isOverlayEnabled.value = runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
         val powerManager =
             context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
@@ -36,7 +37,7 @@ class AutoClickerViewModel : ViewModel() {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
                 powerManager != null
             ) {
-                powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                runCatching { powerManager.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
             } else {
                 true
             }
@@ -47,18 +48,28 @@ class AutoClickerViewModel : ViewModel() {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
                 notificationManager != null
             ) {
-                notificationManager.areNotificationsEnabled()
+                runCatching { notificationManager.areNotificationsEnabled() }.getOrDefault(false)
             } else {
                 true
             }
     }
 
-    private fun isAccessibilityServiceEnabled(context: Context): Boolean {
-        val serviceName = "${context.packageName}/${ProductShellAccessibilityService::class.java.name}"
-        val settingValue = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        )
-        return settingValue?.contains(serviceName) == true
+    fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        return runCatching {
+            val component = ComponentName(context, ProductShellAccessibilityService::class.java)
+            val fullName = component.flattenToString()
+            val shortName = component.flattenToShortString()
+            val settingValue = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return@runCatching false
+
+            settingValue.split(':')
+                .map { it.trim() }
+                .any { entry ->
+                    entry.equals(fullName, ignoreCase = true) ||
+                        entry.equals(shortName, ignoreCase = true)
+                }
+        }.getOrDefault(false)
     }
 }

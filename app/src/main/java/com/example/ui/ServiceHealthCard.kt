@@ -56,7 +56,9 @@ import com.example.service.ServiceHealth
 import com.example.service.TaxiDiagnosticProvider
 import com.example.service.TaxiScanFailureReason
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private val HealthCardDark = Color(0xFF151B20)
 private val HealthSurfaceInner = Color(0xFF1C242B)
@@ -84,13 +86,16 @@ fun ServiceHealthCard(
         )
     }
     val lastScan by LastTaxiScanDiagnostics.state.collectAsState()
+    val isOverlayActive by com.example.service.ProductShellAccessibilityService.isOverlayActiveFlow.collectAsState()
     var scanReportCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000L)
             try {
-                snapshot = ServiceDiagnostics.capture(context)
+                snapshot = withContext(Dispatchers.IO) {
+                    ServiceDiagnostics.capture(context)
+                }
             } catch (_: Throwable) {
                 // Fail-open: keep current or null
             }
@@ -206,10 +211,10 @@ fun ServiceHealthCard(
                     }
                 }
 
-                if (!currentSnapshot.keepAliveRunning) {
+                if (isOverlayActive && !currentSnapshot.keepAliveRunning) {
                     Text(
                         text = t(
-                            "خدمة الحماية لا تعمل. أعد فتح AutoRide إذا استمرت المشكلة.",
+                            "خدمة الحماية لا تعمل. أعد فتح \u2066AutoRide\u2069 إذا استمرت المشكلة.",
                             "Protection service is not running. Reopen AutoRide if the issue continues."
                         ),
                         color = HealthWarning,
@@ -245,15 +250,21 @@ fun ServiceHealthCard(
 
             OutlinedButton(
                 onClick = {
-                    val report = LastTaxiScanDiagnostics.generateReport(scan)
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Auto Ride Last Taxi Scan", report))
-                    scanReportCopied = true
-                    Toast.makeText(
-                        context,
-                        t("تم نسخ تقرير الفحص", "Scan report copied"),
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val report = ServiceDiagnostics.generateDiagnosticReport(context).trimEnd() +
+                        "\n\n" +
+                        LastTaxiScanDiagnostics.generateReport(scan)
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    runCatching {
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Auto Ride Diagnostic Report", report))
+                            ?: error("ClipboardManager unavailable")
+                    }.onSuccess {
+                        scanReportCopied = true
+                        Toast.makeText(
+                            context,
+                            t("تم نسخ تقرير الفحص", "Scan report copied"),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -340,8 +351,9 @@ private fun LastTaxiScanSummary(
         FinalTaxiActionDiagnostic.NONE -> Pair(t("لا يوجد", "NONE"), HealthMuted)
     }
 
-    val timeFormat = java.text.SimpleDateFormat("HH:mm:ss Z", Locale.getDefault())
-    val formattedTime = timeFormat.format(java.util.Date(scan.timestampMs))
+    val formattedTime = remember(scan.timestampMs) {
+        java.text.SimpleDateFormat("HH:mm:ss Z", Locale.US).format(java.util.Date(scan.timestampMs))
+    }
 
     Column(
         modifier = Modifier

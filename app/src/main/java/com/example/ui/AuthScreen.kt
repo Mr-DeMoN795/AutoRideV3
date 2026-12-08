@@ -765,7 +765,7 @@ fun AuthScreen(
                                 Text(
                                     text = t(
                                         "هدية تسجيل جديدة: احصل على تجربة مجانية كاملة الميزات.",
-                                        "New Registration Offer: Get an fully featured free trial"
+                                        "New Registration Offer: Get a fully featured free trial"
                                     ),
                                     color = Color.White,
                                     fontSize = 12.sp,

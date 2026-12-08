@@ -33,6 +33,7 @@ class KeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!isPromotedToForeground) promoteToForeground()
         return if (isPromotedToForeground) START_STICKY else START_NOT_STICKY
     }
 
