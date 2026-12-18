@@ -14,7 +14,14 @@
 local.properties
 .env
 debug.keystore
+debug.keystore.base64
 /app/google-services.json
+**/google-services.json
 *.jks
 *.keystore
 **/build/
+/.build-outputs/
+/.aistudio/
+/public/
+/popup-extractor/
+/UI_WIRING_REPORT.md
