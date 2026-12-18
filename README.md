@@ -1,4 +1,4 @@
-# Auto Ride (`com.autoride.mq`)
+# Auto Ride 
 
 **Auto Ride** is a bilingual (English / Arabic RTL) Android application built with **Kotlin** and **Jetpack Compose** that helps ride-hailing drivers automatically monitor incoming trip offers, evaluate them against custom fare, ETA, and blocked-location rules, and dispatch fast accept or reject actions through an Android Accessibility Service and floating overlay.
 
