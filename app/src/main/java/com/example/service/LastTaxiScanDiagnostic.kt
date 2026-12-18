@@ -78,6 +78,9 @@ data class LastTaxiScanDiagnostic(
     val finalAction: FinalTaxiActionDiagnostic = FinalTaxiActionDiagnostic.NONE,
     val failureReason: TaxiScanFailureReason,
     val topCardCandidates: List<String> = emptyList(),
+    val readDurationMs: Long? = null,
+    val nodeType: String? = null,
+    val rejectScope: String? = null,
     val timestampMs: Long = System.currentTimeMillis()
 )
 
@@ -94,13 +97,22 @@ object LastTaxiScanDiagnostics {
         mutableState.value = diagnostic
     }
 
-    fun recordIfMeaningful(diagnostic: LastTaxiScanDiagnostic) {
+    fun recordIfMeaningful(diagnostic: LastTaxiScanDiagnostic) = synchronized(lock) {
         if (
             diagnostic.acceptStatus == EvidenceStatus.FOUND ||
             diagnostic.priceFound ||
             diagnostic.etaFound
         ) {
-            record(diagnostic)
+            val prev = mutableState.value
+            if (
+                prev != null &&
+                prev.scanStatus == DiagnosticStatus.COMPLETE &&
+                diagnostic.scanStatus != DiagnosticStatus.COMPLETE &&
+                (diagnostic.timestampMs - prev.timestampMs) in 0L..10_000L
+            ) {
+                return@synchronized
+            }
+            mutableState.value = diagnostic
         }
     }
 
@@ -156,6 +168,15 @@ object LastTaxiScanDiagnostics {
             appendLine()
             appendLine("Final Action: ${diagnostic.finalAction}")
             appendLine("Failure Reason: ${diagnostic.failureReason}")
+            if (diagnostic.readDurationMs != null) {
+                appendLine("Read Speed: ${diagnostic.readDurationMs} ms")
+            }
+            if (diagnostic.nodeType != null) {
+                appendLine("Node Type: ${diagnostic.nodeType}")
+            }
+            if (diagnostic.rejectScope != null) {
+                appendLine("Reject Scope: ${diagnostic.rejectScope}")
+            }
             if (diagnostic.topCardCandidates.isNotEmpty()) {
                 appendLine()
                 appendLine("Top Card Candidates:")
@@ -228,7 +249,10 @@ object TaxiScanDiagnosticFactory {
         blocked: Boolean,
         paymentMethod: PaymentMethodDiagnostic,
         priceSource: PriceSourceDiagnostic? = null,
-        topCardCandidates: List<String> = emptyList()
+        topCardCandidates: List<String> = emptyList(),
+        readDurationMs: Long? = null,
+        nodeType: String? = null,
+        rejectScope: String? = null
     ): LastTaxiScanDiagnostic {
         val canEvaluate = OrderMatcher.canEvaluate(order, settings)
         val matches = canEvaluate && OrderMatcher.matches(order, settings)
@@ -251,7 +275,10 @@ object TaxiScanDiagnosticFactory {
             blockedLocationCheck = if (blocked) RuleDiagnosticResult.FAIL else RuleDiagnosticResult.PASS,
             matcherResult = when { !canEvaluate -> RuleDiagnosticResult.NOT_EVALUATED; matches -> RuleDiagnosticResult.PASS; else -> RuleDiagnosticResult.FAIL },
             failureReason = when { blocked -> TaxiScanFailureReason.BLOCKED_LOCATION; !canEvaluate -> TaxiScanFailureReason.CANNOT_EVALUATE; !matches -> TaxiScanFailureReason.CONDITIONS_NOT_MATCHED; else -> TaxiScanFailureReason.NONE },
-            topCardCandidates = topCardCandidates
+            topCardCandidates = topCardCandidates,
+            readDurationMs = readDurationMs,
+            nodeType = nodeType,
+            rejectScope = rejectScope
         )
     }
 
@@ -266,7 +293,10 @@ object TaxiScanDiagnosticFactory {
         containerFound: Boolean,
         paymentMethod: PaymentMethodDiagnostic,
         priceSource: PriceSourceDiagnostic? = null,
-        topCardCandidates: List<String> = emptyList()
+        topCardCandidates: List<String> = emptyList(),
+        readDurationMs: Long? = null,
+        nodeType: String? = null,
+        rejectScope: String? = null
     ): LastTaxiScanDiagnostic {
         val priceRequired = settings.priceCondition.isEnabled && settings.priceCondition.thresholdMinorUnits != null
         val reason = when {
@@ -295,7 +325,10 @@ object TaxiScanDiagnosticFactory {
             blockedLocationCheck = RuleDiagnosticResult.NOT_EVALUATED,
             matcherResult = RuleDiagnosticResult.NOT_EVALUATED,
             failureReason = reason,
-            topCardCandidates = topCardCandidates
+            topCardCandidates = topCardCandidates,
+            readDurationMs = readDurationMs,
+            nodeType = nodeType,
+            rejectScope = rejectScope
         )
     }
 

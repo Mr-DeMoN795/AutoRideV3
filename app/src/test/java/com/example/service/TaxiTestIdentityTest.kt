@@ -59,7 +59,7 @@ class TaxiTestIdentityTest {
         assertFalse(src.contains("scanJeenyTest"))
         assertFalse(src.contains("scanPetraTest"))
         assertTrue(src.contains("OrderMatcher.matches"))
-        assertTrue(src.contains("createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 50L)"))
+        assertTrue(src.contains("createTapGesture(bounds.centerX().toFloat(), bounds.centerY().toFloat(), 20L)"))
         assertTrue(src.contains("const val PETRA_DUPLICATE_WINDOW_MS = 750L"))
         assertTrue(src.contains("const val JEENY_DUPLICATE_ACTION_WINDOW_MS = 750L"))
         assertTrue(src.contains("if (!isOverlayActive) return"))

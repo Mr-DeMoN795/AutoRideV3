@@ -808,10 +808,11 @@ object DeviceManager {
         )
     }
 
-private fun saveNormalizedSubscription(
+    private fun saveNormalizedSubscription(
         prefs: android.content.SharedPreferences,
         uid: String,
-        state: SubscriptionState
+        state: SubscriptionState,
+        context: Context? = null
     ) {
         // Transient UNVERIFIED/LOADING signals must never clobber the last-known
         // authoritative verdict: a running verified ACTIVE session survives
@@ -825,7 +826,7 @@ private fun saveNormalizedSubscription(
         ) {
             return
         }
-        SubscriptionStateStore.save(prefs, uid, state)
+        SubscriptionStateStore.save(prefs, uid, state, context)
     }
 
     // Startup security checkpoint verdicts
@@ -932,7 +933,7 @@ private fun saveNormalizedSubscription(
 if (document == null || !document.exists()) {
                     // A successful server read with no users document is an
                     // authoritative "no active subscription" -> INACTIVE.
-                    saveNormalizedSubscription(prefs, userUid, SubscriptionState.inactive())
+                    saveNormalizedSubscription(prefs, userUid, SubscriptionState.inactive(), context)
                     deliver(STARTUP_SERVER_UNAVAILABLE)
                     return@addOnSuccessListener
                 }
@@ -942,14 +943,14 @@ if (document == null || !document.exists()) {
                 // startup (registration no longer uses them).
                 val status = document.getString("status")
                 if (status == "disabled") {
-                    saveNormalizedSubscription(prefs, userUid, SubscriptionState.unverified())
+                    saveNormalizedSubscription(prefs, userUid, SubscriptionState.unverified(), context)
                     deliver(STARTUP_DISABLED)
                     return@addOnSuccessListener
                 }
 
                 val subscription = normalizeServerSubscription(document, prefs)
                 val expiryMs = subscription.expiresAtMs
-                saveNormalizedSubscription(prefs, userUid, subscription)
+                saveNormalizedSubscription(prefs, userUid, subscription, context)
 
 
                 if (subscription.status == SubscriptionStatus.ACTIVE) {
@@ -971,7 +972,7 @@ if (document == null || !document.exists()) {
                 deliver(if (wasTrialOnly) STARTUP_TRIAL_ENDED else STARTUP_SUBSCRIPTION_ENDED)
             }.addOnFailureListener { e ->
                 Log.w(TAG, "Startup verification failed to read Firestore: ${e.message}")
-                saveNormalizedSubscription(prefs, userUid, SubscriptionState.unverified())
+                saveNormalizedSubscription(prefs, userUid, SubscriptionState.unverified(), context)
                 deliver(classifyStartupError(e))
             }
         }
@@ -1031,7 +1032,7 @@ docRef.get(Source.SERVER)
                 val state = if (document != null && document.exists()) {
                     normalizeServerSubscription(document, prefs)
                 } else SubscriptionState.inactive()
-                saveNormalizedSubscription(prefs, uid, state)
+                saveNormalizedSubscription(prefs, uid, state, context)
                 if (document != null && document.exists()) {
                     val syncedPhone = PhoneHelper.resolvePhoneUpdate(
                         existingLocalPhone = prefs.getString("user_phone", null),
@@ -1068,7 +1069,7 @@ docRef.get(Source.SERVER)
             .addOnFailureListener { e ->
                 Log.e(TAG, "Failed to sync subscription status from Firestore: ${e.message}")
                 val state = SubscriptionState.unverified()
-                saveNormalizedSubscription(prefs, uid, state)
+                saveNormalizedSubscription(prefs, uid, state, context)
                 onComplete(state)
             }
     }
@@ -1119,7 +1120,7 @@ docRef.get(Source.SERVER)
                         // Server answered authoritatively: this uid has no plan.
                         SubscriptionState.inactive()
                     }
-                    saveNormalizedSubscription(prefs, uid, state)
+                    saveNormalizedSubscription(prefs, uid, state, context)
                     val syncedPhone = PhoneHelper.resolvePhoneUpdate(
                         existingLocalPhone = prefs.getString("user_phone", null),
                         firestorePhone = document.getString("phoneNumber")

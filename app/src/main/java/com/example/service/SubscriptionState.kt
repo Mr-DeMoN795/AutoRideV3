@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.content.Context
 import android.content.SharedPreferences
 import com.google.firebase.Timestamp
 import java.util.Date
@@ -106,7 +107,12 @@ object SubscriptionStateStore {
     private const val KEY_EXPIRY_FIELD = "subscription_expiry_field"
     private const val KEY_EXPIRY = "subscription_expires_at_ms"
 
-    fun save(prefs: SharedPreferences, uid: String, state: SubscriptionState) {
+    fun save(
+        prefs: SharedPreferences,
+        uid: String,
+        state: SubscriptionState,
+        context: Context? = null
+    ) {
         SubscriptionRuntimeState.update(uid, state)
         val editor = prefs.edit()
             .putString(KEY_STATUS, state.status.name)
@@ -117,6 +123,15 @@ object SubscriptionStateStore {
         if (state.expiryField == null) editor.remove(KEY_EXPIRY_FIELD)
         else editor.putString(KEY_EXPIRY_FIELD, state.expiryField.name)
         editor.apply()
+
+        val appCtx = context ?: SubscriptionReminderScheduler.appContextOrNull()
+        if (appCtx != null) {
+            if (state.status == SubscriptionStatus.ACTIVE && state.expiresAtMs > System.currentTimeMillis()) {
+                SubscriptionReminderScheduler.scheduleForExpiry(appCtx, state.expiresAtMs)
+            } else if (state.status == SubscriptionStatus.EXPIRED || state.status == SubscriptionStatus.INACTIVE) {
+                SubscriptionReminderScheduler.cancelAll(appCtx)
+            }
+        }
     }
 
     fun load(prefs: SharedPreferences, uid: String?, nowMs: Long): SubscriptionState {

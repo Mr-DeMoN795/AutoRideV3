@@ -88,9 +88,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.service.NotificationRecord
+import com.example.service.NotificationType
 import com.example.service.ProtectionIssue
 import com.example.service.SubscriptionStatus
 import com.example.service.TaxiApp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val Ink = Color(0xFF090D10)
 private val CardDark = Color(0xFF151B20)
@@ -222,7 +227,10 @@ fun AutoRideHomeScreen(
     onBlockedLocations: () -> Unit,
     batteryGranted: Boolean = true,
     onBatteryFix: () -> Unit = {},
-    onBrandFix: () -> Unit = onBatteryFix
+    onBrandFix: () -> Unit = onBatteryFix,
+    isAdjustingCaptureBox: Boolean = false,
+    unreadNotificationsCount: Int = 0,
+    onNotifications: () -> Unit = {}
 ) {
     fun t(ar: String, en: String) = if (isArabic) ar else en
     val verticalMargin = dimensionResource(R.dimen.screen_vertical_margin)
@@ -238,12 +246,22 @@ fun AutoRideHomeScreen(
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 contentAlignment = Alignment.Center
             ) {
-                RoundAction(
-                    Icons.Default.Person,
-                    t("الملف الشخصي", "Profile"),
-                    onProfile,
-                    Modifier.align(Alignment.CenterStart)
-                )
+                Row(
+                    modifier = Modifier.align(Alignment.CenterStart),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    RoundAction(
+                        Icons.Default.Person,
+                        t("الملف الشخصي", "Profile"),
+                        onProfile
+                    )
+                    NotificationBellAction(
+                        description = t("الإشعارات", "Notifications"),
+                        unreadCount = unreadNotificationsCount,
+                        onClick = onNotifications
+                    )
+                }
                 Text(
                     t("اوتو رايد", "Auto Ride"),
                     color = Gold,
@@ -290,27 +308,39 @@ fun AutoRideHomeScreen(
                     }
                     Text(t("اوتو رايد", "Auto Ride"), color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        if (isRunning) t("يعمل الآن", "Detecting orders") else t("جاهز لاكتشاف الطلبات", "Ready to detect orders"),
+                        when {
+                            isRunning -> t("يعمل الآن", "Detecting orders")
+                            isAdjustingCaptureBox -> t("اضبط المربع الأحمر ثم اضغط تثبيت وتشغيل", "Adjust the Red Box, then tap Lock & Run")
+                            else -> t("جاهز لاكتشاف الطلبات", "Ready to detect orders")
+                        },
                         color = Muted,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
                     )
                     Button(
                         onClick = onRunToggle,
                         modifier = Modifier.fillMaxWidth().height(46.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = runStopButtonColor(isRunning)
-                        ),
+                        colors = if (!isRunning && isAdjustingCaptureBox) {
+                            ButtonDefaults.buttonColors(containerColor = Gold)
+                        } else {
+                            ButtonDefaults.buttonColors(containerColor = runStopButtonColor(isRunning))
+                        },
                         shape = RoundedCornerShape(14.dp)
                     ) {
+                        val buttonContentColor = if (!isRunning && isAdjustingCaptureBox) Ink else Color.White
                         if (isRunning) {
                             Box(Modifier.size(14.dp).background(Color.White, RoundedCornerShape(2.dp)))
                         } else {
-                            Icon(Icons.Default.PlayArrow, null, tint = Color.White)
+                            Icon(Icons.Default.PlayArrow, null, tint = buttonContentColor)
                         }
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            if (isRunning) t("إيقاف", "STOP") else t("تشغيل", "RUN"),
-                            color = Color.White,
+                            when {
+                                isRunning -> t("إيقاف", "STOP")
+                                isAdjustingCaptureBox -> t("تثبيت وتشغيل", "Lock & Run")
+                                else -> t("تشغيل", "RUN")
+                            },
+                            color = buttonContentColor,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -451,6 +481,44 @@ private fun RoundAction(
         modifier = modifier.size(46.dp).background(CardRaised, CircleShape)
     ) {
         Icon(icon, description, tint = Color.White)
+    }
+}
+
+@Composable
+private fun NotificationBellAction(
+    description: String,
+    unreadCount: Int,
+    onClick: () -> Unit
+) {
+    Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier
+                .size(46.dp)
+                .background(CardRaised, CircleShape)
+                .testTag("notifications_button")
+        ) {
+            Icon(Icons.Default.Notifications, description, tint = Color.White)
+        }
+        if (unreadCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .sizeIn(minWidth = 18.dp, minHeight = 18.dp)
+                    .background(Danger, CircleShape)
+                    .border(1.5.dp, Ink, CircleShape)
+                    .padding(horizontal = 4.dp)
+                    .testTag("notifications_unread_badge"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (unreadCount > 9) "9+" else unreadCount.toString(),
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
     }
 }
 
@@ -1573,4 +1641,213 @@ fun ProtectionIssueDialog(
         }
     )
 }
+
+@Composable
+fun AutoRideNotificationsScreen(
+    isArabic: Boolean,
+    notifications: List<NotificationRecord>,
+    onBack: () -> Unit,
+    onDelete: (String) -> Unit,
+    onClearAll: () -> Unit
+) {
+    fun t(ar: String, en: String) = if (isArabic) ar else en
+    val verticalMargin = dimensionResource(R.dimen.screen_vertical_margin)
+    val cardSpacing = dimensionResource(R.dimen.card_spacing)
+    val dateFormat = remember(isArabic) {
+        SimpleDateFormat("dd MMM • hh:mm a", if (isArabic) Locale("ar") else Locale.ENGLISH)
+    }
+
+    ResponsiveContent {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = verticalMargin, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(cardSpacing)
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                ScreenHeader(
+                    title = t("الإشعارات", "Notifications"),
+                    subtitle = if (notifications.isEmpty()) {
+                        t("رسائل الإدارة والتنبيهات", "Admin & system alerts")
+                    } else {
+                        t("${notifications.size} إشعار", "${notifications.size} alerts")
+                    },
+                    onBack = onBack
+                )
+                if (notifications.isNotEmpty()) {
+                    TextButton(
+                        onClick = onClearAll,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .heightIn(min = 48.dp)
+                            .testTag("clear_all_notifications_button")
+                    ) {
+                        Text(
+                            text = t("مسح الكل", "Clear All"),
+                            color = Danger,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (notifications.isEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardDark),
+                    border = BorderStroke(1.dp, Color(0xFF28323A)),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .background(CardRaised, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = null,
+                                tint = Gold,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Text(
+                            text = t("لا توجد إشعارات", "No Notifications Yet"),
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = t(
+                                "ستظهر هنا رسائل الإدارة وتنبيهات انتهاء الاشتراك وحالة الحماية.",
+                                "Admin announcements, subscription expiry reminders, and protection alerts will appear here."
+                            ),
+                            color = Muted,
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(notifications, key = { it.id }) { record ->
+                        val (badgeLabel, badgeBg, badgeText) = when (record.type) {
+                            NotificationType.ADMIN_MESSAGE -> Triple(
+                                t("رسالة الإدارة", "Admin"),
+                                Gold.copy(alpha = 0.20f),
+                                GoldSoft
+                            )
+                            NotificationType.SUBSCRIPTION -> Triple(
+                                t("الاشتراك", "Subscription"),
+                                Danger.copy(alpha = 0.20f),
+                                Color(0xFFFF8A95)
+                            )
+                            NotificationType.SYSTEM -> Triple(
+                                t("النظام", "System"),
+                                Color(0xFF27313A),
+                                Muted
+                            )
+                        }
+
+                        CompositionLocalProvider(
+                            LocalLayoutDirection provides
+                                if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
+                        ) {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("notification_card_${record.id}"),
+                                colors = CardDefaults.cardColors(containerColor = CardDark),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (!record.isRead || record.type == NotificationType.ADMIN_MESSAGE)
+                                        Gold.copy(alpha = 0.45f)
+                                    else Color(0xFF28323A)
+                                ),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = badgeLabel,
+                                                color = badgeText,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .background(badgeBg, RoundedCornerShape(8.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                            if (record.timestampMs > 0L) {
+                                                Text(
+                                                    text = dateFormat.format(Date(record.timestampMs)),
+                                                    color = Muted,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (record.title.isNotBlank()) {
+                                            Text(
+                                                text = record.title,
+                                                color = Color.White,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        if (record.message.isNotBlank()) {
+                                            Text(
+                                                text = record.message,
+                                                color = Color.White.copy(alpha = 0.85f),
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = { onDelete(record.id) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("delete_notification_${record.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = t("حذف الإشعار", "Delete notification"),
+                                            tint = Muted
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 

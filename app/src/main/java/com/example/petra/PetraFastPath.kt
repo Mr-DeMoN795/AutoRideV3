@@ -1,6 +1,7 @@
 package com.example.petra
 
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.service.ProductShellAccessibilityService
 
 object PetraFastPath {
     private const val MAX_VISITED_NODES = 256
@@ -29,20 +30,25 @@ object PetraFastPath {
 
         while (pending.isNotEmpty() && visited++ < MAX_VISITED_NODES) {
             val node = pending.removeFirst()
+            if (ProductShellAccessibilityService.isMapCanvasOrControlNode(node)) continue
             if (node.packageName?.toString() == pkg && node.isEnabled && node.isVisibleToUser) {
                 val label = labelOf(node)
                 if (label.isNotEmpty()) {
-                    if (accept == null && (PetraOrderParser.isExactAccept(label) || node.viewIdResourceName?.endsWith(":id/accept_button") == true)) {
-                        accept = node
+                    if (ProductShellAccessibilityService.isOrderTakenBannerText(label)) return null
+                    val isPastOrNonOffer = ProductShellAccessibilityService.isPastTenseOrNonOfferLabel(label)
+                    if (!isPastOrNonOffer) {
+                        if (accept == null && (PetraOrderParser.isExactAccept(label) || node.viewIdResourceName?.endsWith(":id/accept_button") == true)) {
+                            accept = node
+                        }
+                        if (price == null) {
+                            PetraOrderParser.parsePrice(label)?.let {
+                                price = it
+                                priceNode = node
+                            }
+                        }
                     }
                     if (reject == null && (PetraOrderParser.isExactReject(label) || node.viewIdResourceName?.endsWith(":id/reject_button") == true)) {
                         reject = node
-                    }
-                    if (price == null) {
-                        PetraOrderParser.parsePrice(label)?.let {
-                            price = it
-                            priceNode = node
-                        }
                     }
                     if (etaMinutes == null) {
                         PetraOrderParser.parseTimeDistance(label)?.let {
@@ -53,7 +59,7 @@ object PetraFastPath {
                 }
             }
             if (accept != null && reject != null && price != null && etaMinutes != null) break
-            for (index in 0 until node.childCount) {
+            for (index in node.childCount - 1 downTo 0) {
                 node.getChild(index)?.let(pending::addLast)
             }
         }

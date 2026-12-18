@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -466,68 +467,23 @@ fun AuthScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Jordan Button
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selectedCountryCode == "+962") primaryColor else inputBgColor)
-                                .border(
-                                    1.dp,
-                                    if (selectedCountryCode == "+962") primaryColor else dividerColor,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    selectedCountryCode = "+962"
-                                    prefs.edit().putString("selected_country_code", "+962").apply()
-                                },
-                            contentAlignment = Alignment.Center
+                        CountrySelectButton(
+                            flag = "🇯🇴", label = t("الأردن", "Jordan"),
+                            selected = selectedCountryCode == "+962",
+                            primaryColor = primaryColor, inputBgColor = inputBgColor, dividerColor = dividerColor,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "🇯🇴",
-                                    fontSize = 18.sp
-                                )
-                                Text(
-                                    text = t("الأردن", "Jordan"),
-                                    color = if (selectedCountryCode == "+962") Color.Black else Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            selectedCountryCode = "+962"
+                            prefs.edit().putString("selected_country_code", "+962").apply()
                         }
-
-                        // Saudi Arabia Button
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selectedCountryCode == "+966") primaryColor else inputBgColor)
-                                .border(
-                                    1.dp,
-                                    if (selectedCountryCode == "+966") primaryColor else dividerColor,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    selectedCountryCode = "+966"
-                                    prefs.edit().putString("selected_country_code", "+966").apply()
-                                },
-                            contentAlignment = Alignment.Center
+                        CountrySelectButton(
+                            flag = "🇸🇦", label = t("السعودية", "Saudi"),
+                            selected = selectedCountryCode == "+966",
+                            primaryColor = primaryColor, inputBgColor = inputBgColor, dividerColor = dividerColor,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "🇸🇦",
-                                    fontSize = 18.sp
-                                )
-                                Text(
-                                    text = t("السعودية", "Saudi"),
-                                    color = if (selectedCountryCode == "+966") Color.Black else Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            selectedCountryCode = "+966"
+                            prefs.edit().putString("selected_country_code", "+966").apply()
                         }
                     }
 
@@ -536,49 +492,19 @@ fun AuthScreen(
                     // Phone input field (only visible after country is selected)
                     if (selectedCountryCode.isNotEmpty()) {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            OutlinedTextField(
+                            AuthInputField(
                                 value = phoneInput,
-                                onValueChange = {
-                                    if (it.all { char -> char.isDigit() }) {
-                                        phoneInput = it
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("phone_input"),
-                                shape = RoundedCornerShape(12.dp),
-                                placeholder = {
-                                    Text(
-                                        if (selectedCountryCode == "+962") t("مثال: 791234567", "Ex: 791234567")
-                                        else t("مثال: 501234567", "Ex: 501234567"),
-                                        color = Color.DarkGray
-                                    )
-                                },
-                                singleLine = true,
+                                onValueChange = { if (it.all { ch -> ch.isDigit() }) phoneInput = it },
+                                placeholder = if (selectedCountryCode == "+962") t("مثال: 791234567", "Ex: 791234567") else t("مثال: 501234567", "Ex: 501234567"),
+                                tag = "phone_input",
+                                leadingIcon = Icons.Default.Phone,
+                                primaryColor = primaryColor,
+                                inputBgColor = inputBgColor,
+                                dividerColor = dividerColor,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                 prefix = {
-                                    Text(
-                                        text = "$selectedCountryCode ",
-                                        color = primaryColor,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Phone,
-                                        contentDescription = null,
-                                        tint = Color.Gray
-                                    )
-                                },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = primaryColor,
-                                    unfocusedBorderColor = dividerColor,
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    focusedContainerColor = inputBgColor,
-                                    unfocusedContainerColor = inputBgColor
-                                )
+                                    Text("$selectedCountryCode ", color = primaryColor, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
                             )
                         }
                     }
@@ -586,34 +512,18 @@ fun AuthScreen(
                     Spacer(modifier = Modifier.height(18.dp))
 
                     // PASSWORD INPUT
-                    Text(
-                        text = t("كلمة المرور", "Password"),
-                        color = Color.LightGray,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Start
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedTextField(
+                    AuthInputField(
+                        label = t("كلمة المرور", "Password"),
                         value = passwordInput,
                         onValueChange = { passwordInput = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("password_input"),
-                        shape = RoundedCornerShape(12.dp),
-                        placeholder = { Text(t("أدخل كلمة المرور", "Enter Password"), color = Color.DarkGray) },
-                        singleLine = true,
+                        placeholder = t("أدخل كلمة المرور", "Enter Password"),
+                        tag = "password_input",
+                        leadingIcon = Icons.Default.Lock,
+                        primaryColor = primaryColor,
+                        inputBgColor = inputBgColor,
+                        dividerColor = dividerColor,
                         visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = Color.Gray
-                            )
-                        },
                         trailingIcon = {
                             IconButton(onClick = { isPasswordVisible = !isPasswordVisible }) {
                                 Icon(
@@ -622,125 +532,49 @@ fun AuthScreen(
                                     tint = Color.Gray
                                 )
                             }
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = primaryColor,
-                            unfocusedBorderColor = dividerColor,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedContainerColor = inputBgColor,
-                            unfocusedContainerColor = inputBgColor
-                        )
+                        }
                     )
 
                     if (!isSignUpMode) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    showWhatsAppSupportDialog = true
-                                },
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                Text(
-                                    text = t("نسيت كلمة المرور؟", "Forgot Password?"),
-                                    color = primaryColor,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { showWhatsAppSupportDialog = true }, contentPadding = PaddingValues(0.dp)) {
+                                Text(t("نسيت كلمة المرور؟", "Forgot Password?"), color = primaryColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
 
-                    // Password confirmation field in Signup mode
+                    // Password confirmation & optional invite code in Signup mode
                     if (isSignUpMode) {
                         Spacer(modifier = Modifier.height(18.dp))
-
-                        Text(
-                            text = t("تأكيد كلمة المرور", "Confirm Password"),
-                            color = Color.LightGray,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Start
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        OutlinedTextField(
+                        AuthInputField(
+                            label = t("تأكيد كلمة المرور", "Confirm Password"),
                             value = passwordConfirmInput,
                             onValueChange = { passwordConfirmInput = it },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("confirm_password_input"),
-                            shape = RoundedCornerShape(12.dp),
-                            placeholder = { Text(t("أعد إدخال كلمة المرور", "Re-enter Password"), color = Color.DarkGray) },
-                            singleLine = true,
+                            placeholder = t("أعد إدخال كلمة المرور", "Re-enter Password"),
+                            tag = "confirm_password_input",
+                            leadingIcon = Icons.Default.Lock,
+                            primaryColor = primaryColor,
+                            inputBgColor = inputBgColor,
+                            dividerColor = dividerColor,
                             visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = Color.Gray
-                                )
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryColor,
-                                unfocusedBorderColor = dividerColor,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedContainerColor = inputBgColor,
-                                unfocusedContainerColor = inputBgColor
-                            )
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                         )
 
                         Spacer(modifier = Modifier.height(18.dp))
-
-                        // OPTIONAL INVITATION CODE
-                        Text(
-                            text = t("رمز الدعوة (اختياري)", "Invitation Code (Optional)"),
-                            color = Color.LightGray,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.fillMaxWidth(),
-                            textAlign = TextAlign.Start
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        OutlinedTextField(
+                        AuthInputField(
+                            label = t("رمز الدعوة (اختياري)", "Invitation Code (Optional)"),
                             value = inviteCodeInput,
-                            onValueChange = { input ->
-                                if (input.length <= 10) {
-                                    inviteCodeInput = input.uppercase()
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("invite_code_input"),
-                            shape = RoundedCornerShape(12.dp),
-                            placeholder = { Text(t("مثال: K9X2P4", "Ex: K9X2P4"), color = Color.DarkGray) },
-                            singleLine = true,
+                            onValueChange = { input -> if (input.length <= 10) inviteCodeInput = input.uppercase() },
+                            placeholder = t("مثال: K9X2P4", "Ex: K9X2P4"),
+                            tag = "invite_code_input",
+                            leadingIcon = Icons.Default.Share,
+                            primaryColor = primaryColor,
+                            inputBgColor = inputBgColor,
+                            dividerColor = dividerColor,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Ascii,
                                 capitalization = KeyboardCapitalization.Characters
-                            ),
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Share,
-                                    contentDescription = null,
-                                    tint = Color.Gray
-                                )
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryColor,
-                                unfocusedBorderColor = dividerColor,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                                focusedContainerColor = inputBgColor,
-                                unfocusedContainerColor = inputBgColor
                             )
                         )
 
@@ -1036,4 +870,90 @@ fun AuthScreen(
             shape = RoundedCornerShape(16.dp)
         )
     }
+}
+
+@Composable
+private fun CountrySelectButton(
+    flag: String,
+    label: String,
+    selected: Boolean,
+    primaryColor: Color,
+    inputBgColor: Color,
+    dividerColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) primaryColor else inputBgColor)
+            .border(1.dp, if (selected) primaryColor else dividerColor, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(text = flag, fontSize = 18.sp)
+            Text(
+                text = label,
+                color = if (selected) Color.Black else Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    tag: String,
+    leadingIcon: ImageVector,
+    primaryColor: Color,
+    inputBgColor: Color,
+    dividerColor: Color,
+    label: String? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    prefix: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null
+) {
+    if (label != null) {
+        Text(
+            text = label,
+            color = Color.LightGray,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Start
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(tag),
+        shape = RoundedCornerShape(12.dp),
+        placeholder = { Text(placeholder, color = Color.DarkGray) },
+        singleLine = true,
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        prefix = prefix,
+        leadingIcon = {
+            Icon(imageVector = leadingIcon, contentDescription = null, tint = Color.Gray)
+        },
+        trailingIcon = trailingIcon,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = primaryColor,
+            unfocusedBorderColor = dividerColor,
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White,
+            focusedContainerColor = inputBgColor,
+            unfocusedContainerColor = inputBgColor
+        )
+    )
 }

@@ -82,8 +82,14 @@ import com.example.service.ProtectionIssueType
 import com.example.service.SoundHelper
 import com.example.service.TaxiApp
 import com.example.service.TaxiAppPrefs
+import com.example.service.AnnouncementSyncJobService
+import com.example.service.NotificationHistoryStore
+import com.example.service.NotificationRecord
+import com.example.service.OrderNotificationHelper
+import com.example.service.SubscriptionReminderScheduler
 import com.example.settings.RejectSettings
 import com.example.ui.AutoRideHomeScreen
+import com.example.ui.AutoRideNotificationsScreen
 import com.example.ui.AutoRideOptionsScreen
 import com.example.ui.AutoRideProfileScreen
 import com.example.ui.BlockedLocationsDraftDialog
@@ -146,6 +152,7 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
+        SubscriptionReminderScheduler.registerAppContext(applicationContext)
         FirebaseManager.initialize(applicationContext)
 // Dynamic remote check on startup
         RemoteKillSwitch.checkRemoteKillSwitch(this) { isDisabled ->
@@ -592,6 +599,7 @@ isStartupLoading = false
                 var registration: com.google.firebase.firestore.ListenerRegistration? = null
 
                 if (!isStartupLoading && isLoggedInState) {
+                    AnnouncementSyncJobService.schedule(applicationContext)
                     val db = FirebaseManager.firestore
                     if (db != null) {
                         android.util.Log.i("Announcement", "ANNOUNCEMENT_LISTENER_STARTED")
@@ -599,7 +607,7 @@ isStartupLoading = false
                         registration = db.collection("app_announcements")
                             .whereEqualTo("active", true)
                             .orderBy("createdAt", com.google.firebase.firestore.Query.Direction.DESCENDING)
-                            .limit(1)
+                            .limit(5)
                             .addSnapshotListener { snapshot, error ->
                                 if (error != null) {
                                     android.util.Log.e("Announcement", "ANNOUNCEMENT_LISTENER_ERROR", error)
@@ -613,6 +621,16 @@ isStartupLoading = false
 
                                 val announcements = snapshot.documents.map { doc ->
                                     AppAnnouncementHelper.fromFirestore(doc)
+                                }
+                                for (ann in announcements) {
+                                    if (ann.active && (ann.title.isNotBlank() || ann.message.isNotBlank())) {
+                                        OrderNotificationHelper.showAdminMessage(
+                                            context = applicationContext,
+                                            announcementId = ann.id,
+                                            title = ann.title,
+                                            message = ann.message
+                                        )
+                                    }
                                 }
                                 val prefs = context.getSharedPreferences(
                                     "taxi_clicker_prefs", android.content.Context.MODE_PRIVATE
@@ -1220,6 +1238,18 @@ fun AutoClickerDashboard(
     var showPermissionsDialog by remember { mutableStateOf(false) }
     var isCleaningCache by remember { mutableStateOf(false) }
     var showFullUserProfileScreen by remember { mutableStateOf(false) }
+    var showNotificationsScreen by remember { mutableStateOf(false) }
+    var notificationHistory by remember { mutableStateOf<List<NotificationRecord>>(emptyList()) }
+    val unreadNotificationsCount by NotificationHistoryStore.unreadCountFlow.collectAsState()
+    LaunchedEffect(Unit) {
+        NotificationHistoryStore.refreshUnreadCount(context)
+    }
+    LaunchedEffect(showNotificationsScreen, unreadNotificationsCount) {
+        if (showNotificationsScreen) {
+            notificationHistory = NotificationHistoryStore.getAll(context)
+            NotificationHistoryStore.markAllRead(context)
+        }
+    }
     var profileAccountId by remember { mutableStateOf("") }
     var profilePhone by remember { mutableStateOf("") }
     var profileEmail by remember { mutableStateOf("") }
@@ -1247,6 +1277,7 @@ fun AutoClickerDashboard(
     var showOverlayNativeDialog by remember { mutableStateOf(false) }
     var showAccessibilityNativeDialog by remember { mutableStateOf(false) }
     val isOverlayActiveState by ProductShellAccessibilityService.isOverlayActiveFlow.collectAsState()
+    val isRedBoxAdjusting by ProductShellAccessibilityService.isRedBoxAdjustingFlow.collectAsState()
     var activeProtectionIssue by remember { mutableStateOf<ProtectionIssue?>(null) }
 
     val currentActivity = context as? androidx.activity.ComponentActivity
@@ -1338,9 +1369,32 @@ fun AutoClickerDashboard(
     BackHandler(enabled = showFullUserProfileScreen) {
         showFullUserProfileScreen = false
     }
+    BackHandler(enabled = showNotificationsScreen) {
+        showNotificationsScreen = false
+    }
+    BackHandler(enabled = !showPermissionsDialog && !showFullUserProfileScreen && !showNotificationsScreen && isRedBoxAdjusting) {
+        runCatching {
+            context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                action = ProductShellAccessibilityService.ACTION_STOP_OVERLAY
+            })
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
+            showNotificationsScreen -> AutoRideNotificationsScreen(
+                isArabic = appLanguage == "ar",
+                notifications = notificationHistory,
+                onBack = { showNotificationsScreen = false },
+                onDelete = { id ->
+                    NotificationHistoryStore.deleteById(context, id)
+                    notificationHistory = NotificationHistoryStore.getAll(context)
+                },
+                onClearAll = {
+                    NotificationHistoryStore.clearAll(context)
+                    notificationHistory = emptyList()
+                }
+            )
             showFullUserProfileScreen -> AutoRideProfileScreen(
                 isArabic = appLanguage == "ar",
                 accountId = profileAccountId,
@@ -1501,6 +1555,7 @@ fun AutoClickerDashboard(
             else -> AutoRideHomeScreen(
                 isArabic = appLanguage == "ar",
                 isRunning = isOverlayActiveState,
+                isAdjustingCaptureBox = isRedBoxAdjusting,
                 selectedTaxi = selectedTaxiApp,
                 soundEnabled = soundOnAccept,
                 rejectEnabled = rejectWithX,
@@ -1519,6 +1574,8 @@ fun AutoClickerDashboard(
                 blockedLocations = blockedLocations.toList().sorted(),
                 onProfile = { showFullUserProfileScreen = true },
                 onOptions = { showPermissionsDialog = true },
+                onNotifications = { showNotificationsScreen = true },
+                unreadNotificationsCount = unreadNotificationsCount,
                 onLanguageToggle = {
                     onLanguageChanged(if (appLanguage == "ar") "en" else "ar")
                 },
@@ -1580,8 +1637,15 @@ fun AutoClickerDashboard(
                                 showConditionsDialog = true
                             } else {
                                 try {
+                                    val targetAction = when {
+                                        !isRedBoxAdjusting ->
+                                            ProductShellAccessibilityService.ACTION_SHOW_RED_BOX
+                                        isRedBoxAdjusting ->
+                                            ProductShellAccessibilityService.ACTION_LOCK_AND_START_OVERLAY
+                                        else -> ProductShellAccessibilityService.ACTION_START_OVERLAY
+                                    }
                                     context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
-                                        action = ProductShellAccessibilityService.ACTION_START_OVERLAY
+                                        action = targetAction
                                     })
                                 } catch (e: Exception) {
                                     Toast.makeText(context, t("تعذر بدء الخدمة، يرجى إعادة المحاولة", "Could not start service, please retry"), Toast.LENGTH_SHORT).show()
@@ -1593,6 +1657,13 @@ fun AutoClickerDashboard(
                 onTaxiSelected = {
                     selectedTaxiApp = it
                     TaxiAppPrefs.write(context, it)
+                    if (isRedBoxAdjusting) {
+                        try {
+                            context.startService(Intent(context, ProductShellAccessibilityService::class.java).apply {
+                                action = ProductShellAccessibilityService.ACTION_SHOW_RED_BOX
+                            })
+                        } catch (_: Exception) {}
+                    }
                 },
                 onSoundToggle = {
                     soundOnAccept = !soundOnAccept

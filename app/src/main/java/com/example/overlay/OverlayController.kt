@@ -54,6 +54,16 @@ class OverlayController(
     internal var waitingPopupAttachCount: Int = 0
         private set
 
+    private fun safeRemoveView(view: View?, label: String) {
+        if (view == null) return
+        runCatching { windowManager.removeView(view) }
+            .onFailure { e ->
+                if (e !is IllegalArgumentException && e !is WindowManager.BadTokenException) {
+                    Log.w("OverlayController", "Failed to remove $label", e)
+                }
+            }
+    }
+
     fun showBubble(): Boolean {
         // Idempotency: a repeated START must not replace or stack an already attached bubble.
         bubbleView?.let { existing ->
@@ -61,13 +71,7 @@ class OverlayController(
                 onBubbleAttachmentChanged(true)
                 return true
             }
-            try {
-                windowManager.removeView(existing)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            } catch (_: Exception) {
-                // Any other WindowManager failure during pre-cleanup must not crash the caller.
-            }
+            safeRemoveView(existing, "bubble")
             if (bubbleView === existing) {
                 bubbleView = null
                 onBubbleAttachmentChanged(false)
@@ -190,10 +194,10 @@ class OverlayController(
                             val maxY = (context.resources.displayMetrics.heightPixels - container.height.coerceAtLeast(dp(64f))).coerceAtLeast(0)
                             params.x = (initialX + dx.toInt()).coerceIn(0, maxX)
                             params.y = (initialY + dy.toInt()).coerceIn(0, maxY)
-                            try {
+                            runCatching {
                                 windowManager.updateViewLayout(container, params)
-                            } catch (_: IllegalArgumentException) {
-                                // Window was removed under an active drag (e.g. watchdog repair);
+                            }.onFailure {
+                                // Window was removed or token lost under an active drag;
                                 // stop the gesture so the stale view can never be re-added.
                                 isDrag = false
                             }
@@ -251,8 +255,7 @@ class OverlayController(
 
     private fun removeBubble() {
         bubbleView?.let { owned ->
-            try { windowManager.removeView(owned) } catch (_: IllegalArgumentException) { }
-            catch (_: Exception) { }
+            safeRemoveView(owned, "bubble")
             if (bubbleView === owned) {
                 bubbleView = null
                 onBubbleAttachmentChanged(false)
@@ -440,12 +443,12 @@ class OverlayController(
         }
 
         waitingPopupView = root
-        return try {
+        return runCatching {
             windowManager.addView(root, params)
             waitingPopupAttachCount++
             Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_POPUP_SHOW")
             true
-        } catch (e: Exception) {
+        }.getOrElse { e ->
             if (waitingPopupView === root) waitingPopupView = null
             Log.d(ALL_SUPPORTED_WAIT_TAG, "WAIT_POPUP_SHOW_FAILED", e)
             false
@@ -454,18 +457,138 @@ class OverlayController(
 
     fun hideAllSupportedWaitingPopup() {
         waitingPopupView?.let { owned ->
-            try {
-                windowManager.removeView(owned)
-            } catch (_: IllegalArgumentException) {
-                // Already detached.
-            } catch (_: Exception) {
-                // Teardown is best-effort and must never affect the canonical RUN state.
-            }
+            safeRemoveView(owned, "waiting popup")
             if (waitingPopupView === owned) waitingPopupView = null
         }
     }
 
     internal fun isWaitingPopupOwned(): Boolean = waitingPopupView != null
+
+    private data class ConditionDraftState(
+        var priceEnabled: Boolean,
+        var priceGreater: Boolean,
+        var dinar: String,
+        var quroosh: String,
+        var time: String
+    )
+
+    private fun dp(value: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
+
+    private fun createStyledCard(
+        orientation: Int = LinearLayout.VERTICAL,
+        bottomMarginDp: Float = 16f,
+        padV: Float = 16f,
+        gravity: Int = Gravity.NO_GRAVITY
+    ): LinearLayout = LinearLayout(context).apply {
+        this.orientation = orientation
+        if (gravity != Gravity.NO_GRAVITY) this.gravity = gravity
+        setPadding(dp(16f), dp(padV), dp(16f), dp(padV))
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor("#1E1F22"))
+            cornerRadius = dp(16f).toFloat()
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(bottomMarginDp) }
+    }
+
+    private fun createStyledButton(
+        label: String,
+        bgColor: Int,
+        textColor: Int,
+        padH: Float = 24f,
+        padV: Float = 12f,
+        textSizeSp: Float = 15f,
+        weight: Float? = null,
+        leftMarginDp: Float = 0f,
+        rightMarginDp: Float = 0f
+    ): TextView = TextView(context).apply {
+        text = label
+        setTextColor(textColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        gravity = Gravity.CENTER
+        setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
+        background = GradientDrawable().apply {
+            setColor(bgColor)
+            cornerRadius = dp(12f).toFloat()
+        }
+        isClickable = true
+        isFocusable = true
+        layoutParams = LinearLayout.LayoutParams(
+            if (weight != null) 0 else LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            weight ?: 0f
+        ).apply {
+            if (leftMarginDp > 0f) leftMargin = dp(leftMarginDp)
+            if (rightMarginDp > 0f) rightMargin = dp(rightMarginDp)
+        }
+    }
+
+    private fun createPriceTimeInputs(
+        initialText: String,
+        hintText: String,
+        labelText: String,
+        maxLength: Int,
+        widthPx: Int,
+        digitsFilter: android.text.InputFilter
+    ): Pair<LinearLayout, EditText> {
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val edit = EditText(context).apply {
+            setText(initialText)
+            setHint(hintText)
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = null
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(digitsFilter, android.text.InputFilter.LengthFilter(maxLength))
+            layoutParams = LinearLayout.LayoutParams(widthPx, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val line = View(context).apply {
+            setBackgroundColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(widthPx, dp(1f))
+        }
+        val label = TextView(context).apply {
+            text = labelText
+            setTextColor(Color.GRAY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4f) }
+        }
+        container.addView(edit)
+        container.addView(line)
+        container.addView(label)
+        return container to edit
+    }
+
+    private fun splitPrice(price: Float): Pair<Int, Int> {
+        val totalCents = kotlin.math.round(price.coerceAtLeast(0f) * 100f).toInt()
+        return Pair(totalCents / 100, totalCents % 100)
+    }
+
+    private fun parsePrice(dinarStr: String, qurooshStr: String, fallbackPrice: Float): Pair<Float, Boolean> {
+        if (dinarStr.isEmpty() && qurooshStr.isEmpty()) return Pair(fallbackPrice, false)
+        val d = dinarStr.toIntOrNull() ?: 0
+        val q = (qurooshStr.toIntOrNull() ?: 0).coerceIn(0, 99)
+        return Pair(d + (q / 100f), true)
+    }
+
+    private fun parseTime(timeStr: String, fallbackTime: Int): Pair<Int, Boolean> {
+        if (timeStr.isEmpty()) return Pair(fallbackTime, false)
+        val parsed = timeStr.toIntOrNull()
+        return if (parsed == null || parsed <= 0) Pair(0, false) else Pair(parsed, true)
+    }
 
     fun showSettingsEditor() {
         if (floatingDialogView != null) return // Already showing
@@ -473,35 +596,20 @@ class OverlayController(
         val prefs = context.getSharedPreferences("taxi_clicker_prefs", Context.MODE_PRIVATE)
         val lang = prefs.getString("app_lang", "ar") ?: "ar"
         fun t(ar: String, en: String): String = if (lang == "ar") ar else en
-
-        val dp = { value: Float ->
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
-        }
-
-        // Scale with the user's system font-size setting so number inputs/underline lines
-        // never clip text on devices with large font scales. Text itself already uses SP.
         val fontScale = context.resources.configuration.fontScale.coerceIn(1f, 2f)
         val fsDp = { value: Float -> dp(value * fontScale) }
+        val rtlDir = if (lang == "ar") View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
 
-        // Numeric-input guard (mirrors the Compose dialog's per-keystroke check): typed/pasted
-        // text may only contain ASCII, Arabic (٠-٩), or Persian (۰-۹) digits — anything else is
-        // stripped, so values like "-99" or "1a" can never reach the parser. CurrencyHelper's
-        // toEnglishDigits() then transliterates any remaining non-ASCII digits on save.
         val digitsOnlyFilter = android.text.InputFilter { source, _, _, _, _, _ ->
             val stripped = source.filter { it.isDigit() || it in '\u0660'..'\u0669' || it in '\u06F0'..'\u06F9' }
             if (stripped.length != source.length) stripped else null
         }
 
-        // Window params for full screen translucent overlay to capture back/dismiss taps and keyboard focus
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            },
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -509,7 +617,6 @@ class OverlayController(
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
 
-        // Calculate system navigation bar height to guarantee dialog never collides with 3-button task bar
         val navBarId = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
         val navBarHeightPx = if (navBarId > 0) context.resources.getDimensionPixelSize(navBarId) else dp(56f)
         val initialSafeBottom = maxOf(navBarHeightPx + dp(24f), dp(84f))
@@ -521,18 +628,11 @@ class OverlayController(
         fun dismissSettingsEditor() {
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
             imm?.hideSoftInputFromWindow(rootLayout.windowToken, 0)
-            dinarEditRef?.clearFocus()
-            piastresEditRef?.clearFocus()
-            timeEditRef?.clearFocus()
-            try {
-                windowManager.removeView(rootLayout)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            }
+            dinarEditRef?.clearFocus(); piastresEditRef?.clearFocus(); timeEditRef?.clearFocus()
+            safeRemoveView(rootLayout, "settings editor")
             floatingDialogView = null
         }
 
-        // Full screen root layout with bottom inset padding so content is never covered by task navigation buttons
         rootLayout = object : FrameLayout(context) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -542,669 +642,254 @@ class OverlayController(
                 return super.dispatchKeyEvent(event)
             }
         }.apply {
-            setBackgroundColor(Color.parseColor("#99000000")) // Semi-transparent black background
+            setBackgroundColor(Color.parseColor("#99000000"))
             setPadding(dp(12f), dp(32f), dp(12f), initialSafeBottom)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
                 setOnApplyWindowInsetsListener { _, insets ->
                     val navBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val sysInsets = insets.getInsets(android.view.WindowInsets.Type.navigationBars() or android.view.WindowInsets.Type.ime())
-                        sysInsets.bottom
+                        insets.getInsets(android.view.WindowInsets.Type.navigationBars() or android.view.WindowInsets.Type.ime()).bottom
                     } else {
-                        @Suppress("DEPRECATION")
-                        insets.systemWindowInsetBottom
+                        @Suppress("DEPRECATION") insets.systemWindowInsetBottom
                     }
-                    val safeBottom = maxOf(navBottom + dp(24f), navBarHeightPx + dp(24f), dp(84f))
-                    setPadding(dp(12f), dp(32f), dp(12f), safeBottom)
+                    setPadding(dp(12f), dp(32f), dp(12f), maxOf(navBottom + dp(24f), navBarHeightPx + dp(24f), dp(84f)))
                     insets
                 }
             }
         }
 
         val densityFloat = context.resources.displayMetrics.density
-        val screenWidthDpF = context.resources.displayMetrics.widthPixels / densityFloat
-        val dialogWidthDp = minOf(360f, screenWidthDpF - 16f)
+        val dialogWidthDp = minOf(360f, (context.resources.displayMetrics.widthPixels / densityFloat) - 16f)
         val scrollView = android.widget.ScrollView(context).apply {
-            isFillViewport = false
-            isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = true
-            layoutParams = FrameLayout.LayoutParams(
-                dp(dialogWidthDp),
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
+            isFillViewport = false; isVerticalScrollBarEnabled = true; isScrollbarFadingEnabled = true
+            layoutParams = FrameLayout.LayoutParams(dp(dialogWidthDp), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
-
         val cardLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18f), dp(16f), dp(18f), dp(20f))
-            val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#2B2C30")) // Deep gray dialog background
-                cornerRadius = dp(24f).toFloat()
-            }
-            background = bg
+            background = GradientDrawable().apply { setColor(Color.parseColor("#2B2C30")); cornerRadius = dp(24f).toFloat() }
         }
         scrollView.addView(cardLayout)
         rootLayout.addView(scrollView)
 
-        // Title Header with Title & Close X button
         val titleHeader = FrameLayout(context).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(16f)
             }
         }
         val titleText = TextView(context).apply {
             text = t("شروط قبول الطلب", "Order Conditions")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD); gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
         val closeX = TextView(context).apply {
-            text = "✕"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            gravity = Gravity.CENTER
-            setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.END or Gravity.CENTER_VERTICAL
-            )
+            text = "✕"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            gravity = Gravity.CENTER; setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
             val outValue = TypedValue()
             context.theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
             setBackgroundResource(outValue.resourceId)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                dismissSettingsEditor()
-            }
+            isClickable = true; isFocusable = true
+            setOnClickListener { dismissSettingsEditor() }
         }
-        titleHeader.addView(titleText)
-        titleHeader.addView(closeX)
+        titleHeader.addView(titleText); titleHeader.addView(closeX)
         cardLayout.addView(titleHeader)
 
-        // Read current draft states for Unified, Jeeny, and Petra
-        val isSeparateConditionsConfigured = prefs.getBoolean(
-            com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED,
-            false
-        )
-        var isSeparateEnabled = isSeparateConditionsConfigured
+        fun draftFromValues(priceEnabled: Boolean, priceGreater: Boolean, price: Float, isPriceSet: Boolean, time: Int, isTimeSet: Boolean): ConditionDraftState {
+            val (d, q) = splitPrice(price)
+            return ConditionDraftState(
+                priceEnabled = priceEnabled,
+                priceGreater = priceGreater,
+                dinar = if (isPriceSet) d.toString() else "",
+                quroosh = if (isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", q) else "",
+                time = if (isTimeSet) time.toString() else ""
+            )
+        }
+
+        var isSeparateEnabled = prefs.getBoolean(com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED, false)
         var selectedCompany = "jeeny"
 
-        fun splitPrice(price: Float): Pair<Int, Int> {
-            val totalCents = kotlin.math.round(price.coerceAtLeast(0f) * 100f).toInt()
-            return Pair(totalCents / 100, totalCents % 100)
-        }
-
-        // Unified draft
-        var uPriceEnabled = prefs.getBoolean("is_price_enabled", true)
-        var uPriceGreater = prefs.getBoolean("is_price_greater", true)
         val defaultPrice = prefs.getFloat("price_condition", 2.50f)
-        val isPriceSet = prefs.getBoolean("is_price_set", false)
-        val (defaultDinar, defaultQuroosh) = splitPrice(defaultPrice)
-        var uDinar = if (isPriceSet) defaultDinar.toString() else ""
-        var uQuroosh = if (isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", defaultQuroosh) else ""
         val defaultTime = prefs.getInt("time_condition", 0)
-        val isTimeSet = prefs.getBoolean("is_time_set", false)
-        var uTime = if (isTimeSet) defaultTime.toString() else ""
-
-        // Jeeny draft
-        val jeenyDraft = com.example.settings.OrderConditionsPrefs.readDraft(
-            prefs,
-            com.example.settings.OrderConditionsPrefs.PREFIX_JEENY
+        val unifiedState = draftFromValues(
+            prefs.getBoolean("is_price_enabled", true),
+            prefs.getBoolean("is_price_greater", true),
+            defaultPrice, prefs.getBoolean("is_price_set", false),
+            defaultTime, prefs.getBoolean("is_time_set", false)
         )
-        var jPriceEnabled = jeenyDraft.isPriceEnabled
-        var jPriceGreater = jeenyDraft.isPriceGreater
-        val (jDinarVal, jQurooshVal) = splitPrice(jeenyDraft.priceFloat)
-        var jDinar = if (jeenyDraft.isPriceSet) jDinarVal.toString() else ""
-        var jQuroosh = if (jeenyDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", jQurooshVal) else ""
-        var jTime = if (jeenyDraft.isTimeSet) jeenyDraft.timeMinutes.toString() else ""
+        val jeenyDraft = com.example.settings.OrderConditionsPrefs.readDraft(prefs, com.example.settings.OrderConditionsPrefs.PREFIX_JEENY)
+        val jeenyState = draftFromValues(jeenyDraft.isPriceEnabled, jeenyDraft.isPriceGreater, jeenyDraft.priceFloat, jeenyDraft.isPriceSet, jeenyDraft.timeMinutes, jeenyDraft.isTimeSet)
+        val petraDraft = com.example.settings.OrderConditionsPrefs.readDraft(prefs, com.example.settings.OrderConditionsPrefs.PREFIX_PETRA)
+        val petraState = draftFromValues(petraDraft.isPriceEnabled, petraDraft.isPriceGreater, petraDraft.priceFloat, petraDraft.isPriceSet, petraDraft.timeMinutes, petraDraft.isTimeSet)
 
-        // Petra draft
-        val petraDraft = com.example.settings.OrderConditionsPrefs.readDraft(
-            prefs,
-            com.example.settings.OrderConditionsPrefs.PREFIX_PETRA
-        )
-        var pPriceEnabled = petraDraft.isPriceEnabled
-        var pPriceGreater = petraDraft.isPriceGreater
-        val (pDinarVal, pQurooshVal) = splitPrice(petraDraft.priceFloat)
-        var pDinar = if (petraDraft.isPriceSet) pDinarVal.toString() else ""
-        var pQuroosh = if (petraDraft.isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", pQurooshVal) else ""
-        var pTime = if (petraDraft.isTimeSet) petraDraft.timeMinutes.toString() else ""
+        fun activeState(): ConditionDraftState = when {
+            !isSeparateEnabled -> unifiedState
+            selectedCompany == "jeeny" -> jeenyState
+            else -> petraState
+        }
 
         // 0. Separate Conditions Switch Card
-        val separateCard = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
-            val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E1F22"))
-                cornerRadius = dp(16f).toFloat()
-            }
-            background = bg
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(12f)
-            }
-            layoutDirection = if (lang == "ar") View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        val separateCard = createStyledCard(LinearLayout.HORIZONTAL, bottomMarginDp = 12f, padV = 12f, gravity = Gravity.CENTER_VERTICAL).apply {
+            layoutDirection = rtlDir
         }
-
         val separateTitle = TextView(context).apply {
             text = t("شروط مخصصة لكل شركة", "Separate conditions per company")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-
         val separateSwitch = Switch(context).apply {
             isChecked = isSeparateEnabled
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val goldColor = Color.parseColor("#D4AF37")
-                thumbTintList = android.content.res.ColorStateList(
-                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(goldColor, Color.LTGRAY)
-                )
-                trackTintList = android.content.res.ColorStateList(
-                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                    intArrayOf(Color.parseColor("#8B6E45"), Color.parseColor("#38393F"))
-                )
+                thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Color.parseColor("#D4AF37"), Color.LTGRAY))
+                trackTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Color.parseColor("#8B6E45"), Color.parseColor("#38393F")))
             }
         }
-        separateCard.addView(separateTitle)
-        separateCard.addView(separateSwitch)
-        cardLayout.addView(separateCard)
+        separateCard.addView(separateTitle); separateCard.addView(separateSwitch); cardLayout.addView(separateCard)
 
-        // 0b. Company Tabs (Only visible when Separate Conditions is ON)
+        // 0b. Company Tabs
         val companyTabsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(14f)
-            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14f) }
             visibility = if (isSeparateEnabled) View.VISIBLE else View.GONE
         }
-
-        val jeenyTabBtn = TextView(context).apply {
-            text = "Jeeny • جيني"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(4f)
-            }
-        }
-
-        val petraTabBtn = TextView(context).apply {
-            text = "Petra • بترا"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(4f)
-            }
-        }
+        val jeenyTabBtn = createStyledButton("Jeeny • جيني", Color.parseColor("#1E1F22"), Color.WHITE, padH = 12f, padV = 10f, textSizeSp = 13f, weight = 1f, rightMarginDp = 4f)
+        val petraTabBtn = createStyledButton("Petra • بترا", Color.parseColor("#1E1F22"), Color.WHITE, padH = 12f, padV = 10f, textSizeSp = 13f, weight = 1f, leftMarginDp = 4f)
 
         fun updateTabStyles() {
-            val jeenySelected = selectedCompany == "jeeny"
             val gold = Color.parseColor("#D4AF37")
             val dark = Color.parseColor("#1E1F22")
-
-            val jBg = GradientDrawable().apply {
-                setColor(if (jeenySelected) Color.parseColor("#3D2F1B") else dark)
-                cornerRadius = dp(12f).toFloat()
-                if (jeenySelected) setStroke(dp(1.5f), gold)
+            fun applyTabStyle(btn: TextView, selected: Boolean) {
+                btn.background = GradientDrawable().apply {
+                    setColor(if (selected) Color.parseColor("#3D2F1B") else dark)
+                    cornerRadius = dp(12f).toFloat()
+                    if (selected) setStroke(dp(1.5f), gold)
+                }
+                btn.setTextColor(if (selected) gold else Color.WHITE)
             }
-            jeenyTabBtn.background = jBg
-            jeenyTabBtn.setTextColor(if (jeenySelected) gold else Color.WHITE)
-
-            val pBg = GradientDrawable().apply {
-                setColor(if (!jeenySelected) Color.parseColor("#3D2F1B") else dark)
-                cornerRadius = dp(12f).toFloat()
-                if (!jeenySelected) setStroke(dp(1.5f), gold)
-            }
-            petraTabBtn.background = pBg
-            petraTabBtn.setTextColor(if (!jeenySelected) gold else Color.WHITE)
+            applyTabStyle(jeenyTabBtn, selectedCompany == "jeeny")
+            applyTabStyle(petraTabBtn, selectedCompany != "jeeny")
         }
-
-        companyTabsRow.addView(jeenyTabBtn)
-        companyTabsRow.addView(petraTabBtn)
-        cardLayout.addView(companyTabsRow)
+        companyTabsRow.addView(jeenyTabBtn); companyTabsRow.addView(petraTabBtn); cardLayout.addView(companyTabsRow)
 
         // ----------------- PRICE CONDITION CARD -----------------
-        val priceCard = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
-            val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E1F22"))
-                cornerRadius = dp(16f).toFloat()
-            }
-            background = bg
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(16f)
-            }
-        }
-
-        val priceHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = if (lang == "ar") View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        }
-
+        val priceCard = createStyledCard()
+        val priceHeader = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; layoutDirection = rtlDir }
         val priceLabel = TextView(context).apply {
-            text = t("شرط السعر", "Price Condition")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            text = t("شرط السعر", "Price Condition"); setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-
-        val priceEnableContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        val priceEnableContainer = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val priceCheckbox = CheckBox(context).apply {
-            isChecked = if (!isSeparateEnabled) uPriceEnabled else if (selectedCompany == "jeeny") jPriceEnabled else pPriceEnabled
+            isChecked = activeState().priceEnabled
             buttonTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#10B981"))
             text = ""
         }
-        val priceEnableLabel = TextView(context).apply {
-            text = t("تفعيل", "Enable")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        }
+        val priceEnableLabel = TextView(context).apply { text = t("تفعيل", "Enable"); setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }
         priceEnableContainer.addView(priceCheckbox)
-        priceEnableContainer.addView(View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(4f), 1)
-        })
+        priceEnableContainer.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(4f), 1) })
         priceEnableContainer.addView(priceEnableLabel)
-        val priceSpacer = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        }
-
         priceHeader.addView(priceEnableContainer)
-        priceHeader.addView(priceSpacer)
+        priceHeader.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         priceHeader.addView(priceLabel)
         priceCard.addView(priceHeader)
 
-        // Price Input Row (Dinar & Piastres - FORCED LTR)
         val priceInputRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutDirection = View.LAYOUT_DIRECTION_LTR // Forced LTR
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(12f)
-                bottomMargin = dp(12f)
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; layoutDirection = View.LAYOUT_DIRECTION_LTR
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12f); bottomMargin = dp(12f)
             }
         }
-
-        // Dinar EditText Container
-        val dinarContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val dinarEdit = EditText(context).apply {
-            setText(if (isPriceSet) defaultDinar.toString() else "")
-            setHint("0")
-            setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = null
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(digitsOnlyFilter, android.text.InputFilter.LengthFilter(3))
-            layoutParams = LinearLayout.LayoutParams(fsDp(60f), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }.also { dinarEditRef = it }
-        val dinarLine = View(context).apply {
-            setBackgroundColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(fsDp(60f), dp(1f))
-        }
-        val dinarLabel = TextView(context).apply {
-            text = CurrencyHelper.getCurrencySymbol(context, lang == "ar")
-            setTextColor(Color.GRAY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(4f)
-            }
-        }
-        dinarContainer.addView(dinarEdit)
-        dinarContainer.addView(dinarLine)
-        dinarContainer.addView(dinarLabel)
-
-        // Dot separator
+        val (dinarContainer, dinarEdit) = createPriceTimeInputs(unifiedState.dinar, "0", CurrencyHelper.getCurrencySymbol(context, lang == "ar"), 3, fsDp(60f), digitsOnlyFilter)
+        dinarEditRef = dinarEdit
         val dotText = TextView(context).apply {
-            text = "."
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                leftMargin = dp(12f)
-                rightMargin = dp(12f)
-                bottomMargin = dp(12f)
+            text = "."; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+            setTypeface(typeface, android.graphics.Typeface.BOLD); gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(12f); rightMargin = dp(12f); bottomMargin = dp(12f)
             }
         }
-
-        // Piastres EditText Container
-        val piastresContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val piastresEdit = EditText(context).apply {
-            setText(if (isPriceSet) String.format(java.util.Locale.ENGLISH, "%02d", defaultQuroosh) else "")
-            setHint("00")
-            setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = null
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(digitsOnlyFilter, android.text.InputFilter.LengthFilter(2))
-            layoutParams = LinearLayout.LayoutParams(fsDp(60f), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }.also { piastresEditRef = it }
-        val piastresLine = View(context).apply {
-            setBackgroundColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(fsDp(60f), dp(1f))
-        }
-        val piastresLabel = TextView(context).apply {
-            text = CurrencyHelper.getSubUnitSymbol(context, lang == "ar")
-            setTextColor(Color.GRAY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(4f)
-            }
-        }
-        piastresContainer.addView(piastresEdit)
-        piastresContainer.addView(piastresLine)
-        piastresContainer.addView(piastresLabel)
-
-        priceInputRow.addView(dinarContainer)
-        priceInputRow.addView(dotText)
-        priceInputRow.addView(piastresContainer)
+        val (piastresContainer, piastresEdit) = createPriceTimeInputs(unifiedState.quroosh, "00", CurrencyHelper.getSubUnitSymbol(context, lang == "ar"), 2, fsDp(60f), digitsOnlyFilter)
+        piastresEditRef = piastresEdit
+        priceInputRow.addView(dinarContainer); priceInputRow.addView(dotText); priceInputRow.addView(piastresContainer)
         priceCard.addView(priceInputRow)
 
-
-
-        // Price Toggle Row Buttons
-        val priceToggleRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val priceLessBtn = TextView(context).apply {
-            text = t("أقل أو يساوي", "Less or Equal")
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(6f)
-            }
-        }
-        val priceGreaterBtn = TextView(context).apply {
-            text = t("أكبر أو يساوي", "Greater or Equal")
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(6f)
-            }
-        }
+        val priceToggleRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val priceLessBtn = createStyledButton(t("أقل أو يساوي", "Less or Equal"), Color.parseColor("#323338"), Color.WHITE, padH = 16f, padV = 14f, textSizeSp = 13f, weight = 1f, rightMarginDp = 6f)
+        val priceGreaterBtn = createStyledButton(t("أكبر أو يساوي", "Greater or Equal"), Color.parseColor("#323338"), Color.WHITE, padH = 16f, padV = 14f, textSizeSp = 13f, weight = 1f, leftMarginDp = 6f)
 
         fun styleToggleBtn(btn: TextView, isActive: Boolean) {
-            val bg = GradientDrawable().apply {
+            btn.background = GradientDrawable().apply {
                 setColor(Color.parseColor(if (isActive) "#FFC247" else "#323338"))
                 cornerRadius = dp(12f).toFloat()
             }
-            btn.background = bg
             btn.setTextColor(if (isActive) Color.parseColor("#17191A") else Color.parseColor("#99FFFFFF"))
         }
 
-        var currentPriceGreater = if (!isSeparateEnabled) uPriceGreater else if (selectedCompany == "jeeny") jPriceGreater else pPriceGreater
-        priceLessBtn.setOnClickListener {
-            currentPriceGreater = false
-            styleToggleBtn(priceLessBtn, true)
-            styleToggleBtn(priceGreaterBtn, false)
-        }
-        priceGreaterBtn.setOnClickListener {
-            currentPriceGreater = true
-            styleToggleBtn(priceLessBtn, false)
-            styleToggleBtn(priceGreaterBtn, true)
-        }
-        styleToggleBtn(priceLessBtn, !currentPriceGreater)
-        styleToggleBtn(priceGreaterBtn, currentPriceGreater)
-
-        priceToggleRow.addView(priceLessBtn)
-        priceToggleRow.addView(priceGreaterBtn)
-        priceCard.addView(priceToggleRow)
+        var currentPriceGreater = activeState().priceGreater
+        priceLessBtn.setOnClickListener { currentPriceGreater = false; styleToggleBtn(priceLessBtn, true); styleToggleBtn(priceGreaterBtn, false) }
+        priceGreaterBtn.setOnClickListener { currentPriceGreater = true; styleToggleBtn(priceLessBtn, false); styleToggleBtn(priceGreaterBtn, true) }
+        priceToggleRow.addView(priceLessBtn); priceToggleRow.addView(priceGreaterBtn); priceCard.addView(priceToggleRow)
         cardLayout.addView(priceCard)
 
         // ----------------- ETA (TIME) CONDITION CARD -----------------
-        val timeCard = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
-            val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#1E1F22"))
-                cornerRadius = dp(16f).toFloat()
-            }
-            background = bg
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(16f)
-            }
-        }
-
-        val timeHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = if (lang == "ar") View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        }
-
+        val timeCard = createStyledCard()
+        val timeHeader = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; layoutDirection = rtlDir }
         val timeLabel = TextView(context).apply {
-            text = t("الوقت المقدر للوصول", "ETA Condition")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            text = t("الوقت المقدر للوصول", "ETA Condition"); setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
-
-        val timeSpacer = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        }
-        timeHeader.addView(timeSpacer)
+        timeHeader.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         timeHeader.addView(timeLabel)
         timeCard.addView(timeHeader)
 
-        // Time Input
         val timeInputRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(12f)
-                bottomMargin = dp(12f)
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12f); bottomMargin = dp(12f)
             }
         }
-        val timeContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        val timeEdit = EditText(context).apply {
-            setText(if (!isSeparateEnabled) uTime else if (selectedCompany == "jeeny") jTime else pTime)
-            setHint("0")
-            setHintTextColor(Color.GRAY)
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = null
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(digitsOnlyFilter, android.text.InputFilter.LengthFilter(3))
-            layoutParams = LinearLayout.LayoutParams(fsDp(100f), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }.also { timeEditRef = it }
-        val timeLine = View(context).apply {
-            setBackgroundColor(Color.WHITE)
-            layoutParams = LinearLayout.LayoutParams(fsDp(100f), dp(1f))
-        }
-        val timeInputLabel = TextView(context).apply {
-            text = t("الوقت بالدقائق", "Time in Mins")
-            setTextColor(Color.GRAY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(4f)
-            }
-        }
-        timeContainer.addView(timeEdit)
-        timeContainer.addView(timeLine)
-        timeContainer.addView(timeInputLabel)
-        timeInputRow.addView(timeContainer)
-        timeCard.addView(timeInputRow)
+        val (timeContainer, timeEdit) = createPriceTimeInputs(activeState().time, "0", t("الوقت بالدقائق", "Time in Mins"), 3, fsDp(100f), digitsOnlyFilter)
+        timeEditRef = timeEdit
+        timeInputRow.addView(timeContainer); timeCard.addView(timeInputRow)
 
-        // Time Comparison Method Title
         val timeCompTitle = TextView(context).apply {
             text = t("طريقة مقارنة الوقت", "Time Comparison Method")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(8f)
-            }
+            setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8f) }
         }
         timeCard.addView(timeCompTitle)
 
-        val timeLessBtn = TextView(context).apply {
-            text = t("أقل أو يساوي", "Less or Equal")
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+        val timeLessBtn = createStyledButton(t("أقل أو يساوي", "Less or Equal"), Color.parseColor("#FFC247"), Color.parseColor("#17191A"), padH = 16f, padV = 14f, textSizeSp = 13f).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         styleToggleBtn(timeLessBtn, true)
-        timeCard.addView(timeLessBtn)
-        cardLayout.addView(timeCard)
+        timeCard.addView(timeLessBtn); cardLayout.addView(timeCard)
 
         fun updateCardTitles() {
-            if (!isSeparateEnabled) {
-                priceLabel.text = t("شرط السعر", "Price Condition")
-                timeLabel.text = t("الوقت المقدر للوصول", "ETA Condition")
-            } else if (selectedCompany == "jeeny") {
-                priceLabel.text = "${t("شرط السعر", "Price Condition")} • Jeeny"
-                timeLabel.text = "${t("الوقت المقدر للوصول", "ETA Condition")} • Jeeny"
-            } else {
-                priceLabel.text = "${t("شرط السعر", "Price Condition")} • Petra Ride"
-                timeLabel.text = "${t("الوقت المقدر للوصول", "ETA Condition")} • Petra Ride"
-            }
+            val suffix = if (!isSeparateEnabled) "" else if (selectedCompany == "jeeny") " • Jeeny" else " • Petra Ride"
+            priceLabel.text = "${t("شرط السعر", "Price Condition")}$suffix"
+            timeLabel.text = "${t("الوقت المقدر للوصول", "ETA Condition")}$suffix"
         }
 
         fun saveInputsToActiveDraft() {
-            val d = CurrencyHelper.toEnglishDigits(dinarEdit.text.toString().trim())
-            val q = CurrencyHelper.toEnglishDigits(piastresEdit.text.toString().trim())
-            val t = CurrencyHelper.toEnglishDigits(timeEdit.text.toString().trim())
-            val pe = priceCheckbox.isChecked
-            val pg = currentPriceGreater
-
-            if (!isSeparateEnabled) {
-                uDinar = d
-                uQuroosh = q
-                uTime = t
-                uPriceEnabled = pe
-                uPriceGreater = pg
-            } else if (selectedCompany == "jeeny") {
-                jDinar = d
-                jQuroosh = q
-                jTime = t
-                jPriceEnabled = pe
-                jPriceGreater = pg
-            } else {
-                pDinar = d
-                pQuroosh = q
-                pTime = t
-                pPriceEnabled = pe
-                pPriceGreater = pg
+            activeState().apply {
+                dinar = CurrencyHelper.toEnglishDigits(dinarEdit.text.toString().trim())
+                quroosh = CurrencyHelper.toEnglishDigits(piastresEdit.text.toString().trim())
+                time = CurrencyHelper.toEnglishDigits(timeEdit.text.toString().trim())
+                priceEnabled = priceCheckbox.isChecked
+                priceGreater = currentPriceGreater
             }
         }
 
         fun loadInputsFromActiveDraft() {
-            val d: String
-            val q: String
-            val t: String
-            val pe: Boolean
-            val pg: Boolean
-
-            if (!isSeparateEnabled) {
-                d = uDinar
-                q = uQuroosh
-                t = uTime
-                pe = uPriceEnabled
-                pg = uPriceGreater
-            } else if (selectedCompany == "jeeny") {
-                d = jDinar
-                q = jQuroosh
-                t = jTime
-                pe = jPriceEnabled
-                pg = jPriceGreater
-            } else {
-                d = pDinar
-                q = pQuroosh
-                t = pTime
-                pe = pPriceEnabled
-                pg = pPriceGreater
-            }
-
-            dinarEdit.setText(d)
-            piastresEdit.setText(q)
-            timeEdit.setText(t)
-            priceCheckbox.isChecked = pe
-            currentPriceGreater = pg
+            val state = activeState()
+            dinarEdit.setText(state.dinar); piastresEdit.setText(state.quroosh); timeEdit.setText(state.time)
+            priceCheckbox.isChecked = state.priceEnabled
+            currentPriceGreater = state.priceGreater
             styleToggleBtn(priceLessBtn, !currentPriceGreater)
             styleToggleBtn(priceGreaterBtn, currentPriceGreater)
-            updateCardTitles()
-            updateTabStyles()
+            updateCardTitles(); updateTabStyles()
         }
 
         separateSwitch.setOnCheckedChangeListener { _, isChecked ->
@@ -1213,165 +898,62 @@ class OverlayController(
             companyTabsRow.visibility = if (isSeparateEnabled) View.VISIBLE else View.GONE
             loadInputsFromActiveDraft()
         }
-
         jeenyTabBtn.setOnClickListener {
-            if (selectedCompany != "jeeny") {
-                saveInputsToActiveDraft()
-                selectedCompany = "jeeny"
-                loadInputsFromActiveDraft()
-            }
+            if (selectedCompany != "jeeny") { saveInputsToActiveDraft(); selectedCompany = "jeeny"; loadInputsFromActiveDraft() }
         }
-
         petraTabBtn.setOnClickListener {
-            if (selectedCompany != "petra") {
-                saveInputsToActiveDraft()
-                selectedCompany = "petra"
-                loadInputsFromActiveDraft()
-            }
+            if (selectedCompany != "petra") { saveInputsToActiveDraft(); selectedCompany = "petra"; loadInputsFromActiveDraft() }
         }
-
-        updateTabStyles()
-        updateCardTitles()
         loadInputsFromActiveDraft()
 
         // ----------------- BOTTOM SAVE & CANCEL BUTTONS (FORCED LTR) -----------------
         val bottomButtonsRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            layoutDirection = View.LAYOUT_DIRECTION_LTR // Forced LTR
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(14f)
-                bottomMargin = dp(4f)
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; layoutDirection = View.LAYOUT_DIRECTION_LTR
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(14f); bottomMargin = dp(4f)
             }
         }
-
-        val saveBtn = TextView(context).apply {
-            text = t("حفظ", "Save")
-            setTextColor(Color.parseColor("#17191A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(28f), dp(12f), dp(28f), dp(12f))
-            val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#FFC247")) // Accent gold button
-                cornerRadius = dp(12f).toFloat()
-            }
-            background = bg
-            isClickable = true
-            isFocusable = true
-        }
-
-        val bottomSpacer = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(16f), 1)
-        }
-
-        val cancelBtn = TextView(context).apply {
-            text = t("إلغاء", "Cancel")
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(24f), dp(12f), dp(24f), dp(12f))
-            val bg = GradientDrawable().apply {
-                setColor(Color.parseColor("#38393E"))
-                cornerRadius = dp(12f).toFloat()
-            }
-            background = bg
-            isClickable = true
-            isFocusable = true
-        }
-
-        cancelBtn.setOnClickListener {
-            dismissSettingsEditor()
-        }
+        val saveBtn = createStyledButton(t("حفظ", "Save"), Color.parseColor("#FFC247"), Color.parseColor("#17191A"), padH = 28f, padV = 12f)
+        val cancelBtn = createStyledButton(t("إلغاء", "Cancel"), Color.parseColor("#38393E"), Color.WHITE, padH = 24f, padV = 12f)
+        cancelBtn.setOnClickListener { dismissSettingsEditor() }
 
         saveBtn.setOnClickListener {
             saveInputsToActiveDraft()
-
-            fun parseP(dinarStr: String, qurooshStr: String, fallbackPrice: Float): Pair<Float, Boolean> {
-                val hasInput = dinarStr.isNotEmpty() || qurooshStr.isNotEmpty()
-                if (!hasInput) return Pair(fallbackPrice, false)
-                val d = dinarStr.toIntOrNull() ?: 0
-                val q = (qurooshStr.toIntOrNull() ?: 0).coerceIn(0, 99)
-                return Pair(d + (q / 100f), true)
-            }
-
-            fun parseT(timeStr: String, fallbackTime: Int): Pair<Int, Boolean> {
-                if (timeStr.isEmpty()) return Pair(fallbackTime, false)
-                val parsed = timeStr.toIntOrNull()
-                if (parsed == null || parsed <= 0) return Pair(0, false)
-                return Pair(parsed, true)
-            }
-
-            val (parsedUPrice, hasUPrice) = parseP(uDinar, uQuroosh, defaultPrice)
-            val (parsedUTime, hasUTime) = parseT(uTime, defaultTime)
-
-            val (parsedJPrice, hasJPrice) = parseP(jDinar, jQuroosh, jeenyDraft.priceFloat)
-            val (parsedJTime, hasJTime) = parseT(jTime, jeenyDraft.timeMinutes)
-
-            val (parsedPPrice, hasPPrice) = parseP(pDinar, pQuroosh, petraDraft.priceFloat)
-            val (parsedPTime, hasPTime) = parseT(pTime, petraDraft.timeMinutes)
+            val (parsedUPrice, hasUPrice) = parsePrice(unifiedState.dinar, unifiedState.quroosh, defaultPrice)
+            val (parsedUTime, hasUTime) = parseTime(unifiedState.time, defaultTime)
+            val (parsedJPrice, hasJPrice) = parsePrice(jeenyState.dinar, jeenyState.quroosh, jeenyDraft.priceFloat)
+            val (parsedJTime, hasJTime) = parseTime(jeenyState.time, jeenyDraft.timeMinutes)
+            val (parsedPPrice, hasPPrice) = parsePrice(petraState.dinar, petraState.quroosh, petraDraft.priceFloat)
+            val (parsedPTime, hasPTime) = parseTime(petraState.time, petraDraft.timeMinutes)
 
             val editor = prefs.edit()
-            editor.putBoolean(
-                com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED,
-                isSeparateEnabled
-            )
-
-            // Unified
+            editor.putBoolean(com.example.settings.OrderConditionsPrefs.KEY_SEPARATE_CONDITIONS_ENABLED, isSeparateEnabled)
             editor.putFloat("price_condition", parsedUPrice)
             editor.putInt("time_condition", parsedUTime)
-            editor.putBoolean("is_price_enabled", uPriceEnabled)
-            editor.putBoolean("is_price_greater", uPriceGreater)
+            editor.putBoolean("is_price_enabled", unifiedState.priceEnabled)
+            editor.putBoolean("is_price_greater", unifiedState.priceGreater)
             editor.putBoolean("is_price_set", hasUPrice)
             editor.putBoolean("is_time_set", hasUTime)
 
-            // Jeeny
-            com.example.settings.OrderConditionsPrefs.saveDraft(
-                editor,
-                com.example.settings.OrderConditionsPrefs.PREFIX_JEENY,
-                com.example.settings.ProviderConditionDraft(
-                    priceFloat = parsedJPrice,
-                    isPriceSet = hasJPrice,
-                    isPriceEnabled = jPriceEnabled,
-                    isPriceGreater = jPriceGreater,
-                    timeMinutes = parsedJTime,
-                    isTimeSet = hasJTime
+            fun saveProviderDraft(prefix: String, state: ConditionDraftState, pPrice: Float, hPrice: Boolean, pTime: Int, hTime: Boolean) {
+                com.example.settings.OrderConditionsPrefs.saveDraft(
+                    editor, prefix,
+                    com.example.settings.ProviderConditionDraft(pPrice, hPrice, state.priceEnabled, state.priceGreater, pTime, hTime)
                 )
-            )
-
-            // Petra
-            com.example.settings.OrderConditionsPrefs.saveDraft(
-                editor,
-                com.example.settings.OrderConditionsPrefs.PREFIX_PETRA,
-                com.example.settings.ProviderConditionDraft(
-                    priceFloat = parsedPPrice,
-                    isPriceSet = hasPPrice,
-                    isPriceEnabled = pPriceEnabled,
-                    isPriceGreater = pPriceGreater,
-                    timeMinutes = parsedPTime,
-                    isTimeSet = hasPTime
-                )
-            )
-
+            }
+            saveProviderDraft(com.example.settings.OrderConditionsPrefs.PREFIX_JEENY, jeenyState, parsedJPrice, hasJPrice, parsedJTime, hasJTime)
+            saveProviderDraft(com.example.settings.OrderConditionsPrefs.PREFIX_PETRA, petraState, parsedPPrice, hasPPrice, parsedPTime, hasPTime)
             editor.apply()
 
-            // Dismiss dialog
             dismissSettingsEditor()
-
-            // Show confirmation Toast
-            android.widget.Toast.makeText(context, t("تم حفظ الشروط الجديدة بنجاح", "New conditions saved successfully"), android.widget.Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, t("تم حفظ الشروط الجديدة بنجاح", "New conditions saved successfully"), Toast.LENGTH_SHORT).show()
         }
 
         bottomButtonsRow.addView(saveBtn)
-        bottomButtonsRow.addView(bottomSpacer)
+        bottomButtonsRow.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(dp(16f), 1) })
         bottomButtonsRow.addView(cancelBtn)
         cardLayout.addView(bottomButtonsRow)
 
-        // Tapping outside the dialog card dismisses the dialog (and hides the keyboard).
         rootLayout.setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN) {
                 val rect = Rect()
@@ -1384,21 +966,15 @@ class OverlayController(
             false
         }
 
-        // Idempotency: never stack a duplicate conditions dialog. If one is already attached
-        // (e.g. the overlay was tapped twice), remove the existing one before adding this.
         floatingDialogView?.let { existing ->
-            try {
-                windowManager.removeView(existing)
-            } catch (_: IllegalArgumentException) {
-                // Already detached — safe to continue.
-            }
+            safeRemoveView(existing, "existing settings editor")
             floatingDialogView = null
         }
 
-        try {
+        runCatching {
             windowManager.addView(rootLayout, params)
             floatingDialogView = rootLayout
-        } catch (e: Exception) {
+        }.onFailure { e ->
             Log.e("OverlayController", "Failed to add floating conditions dialog to window manager", e)
             floatingDialogView = null
         }
@@ -1502,14 +1078,14 @@ class OverlayController(
                 y = dp(40f)
             }
 
-            try {
+            runCatching {
                 windowManager.addView(card, params)
                 blockedPopupView = card
 
                 val runnable = Runnable { removeBlockedPopup() }
                 blockedPopupDismissRunnable = runnable
                 blockedPopupHandler.postDelayed(runnable, 6000L)
-            } catch (e: Exception) {
+            }.onFailure { e ->
                 Log.w("OverlayController", "Failed to add blocked popup view", e)
             }
         }
@@ -1519,9 +1095,7 @@ class OverlayController(
         blockedPopupDismissRunnable?.let { blockedPopupHandler.removeCallbacks(it) }
         blockedPopupDismissRunnable = null
         blockedPopupView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: Exception) {}
+            safeRemoveView(it, "blocked popup")
             blockedPopupView = null
         }
     }
@@ -1531,11 +1105,7 @@ class OverlayController(
         hideAllSupportedWaitingPopup()
         removeBlockedPopup()
         floatingDialogView?.let {
-            try {
-                windowManager.removeView(it)
-            } catch (_: IllegalArgumentException) {
-                // Already detached.
-            }
+            safeRemoveView(it, "settings editor")
             floatingDialogView = null
         }
         removeBubble()

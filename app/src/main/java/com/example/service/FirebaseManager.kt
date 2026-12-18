@@ -195,6 +195,8 @@ val prefs = DeviceSessionPrefs.get(context)
             .putBoolean("is_logged_in", false)
             .remove("user_phone")
             .apply()
+        AnnouncementSyncJobService.cancel(context)
+        SubscriptionReminderScheduler.cancelAll(context)
     }
 
     /**
@@ -288,12 +290,8 @@ val prefs = DeviceSessionPrefs.get(context)
                             pass = password,
                             isSignUp = true,
                             invitationCodeUsed = invitationCode,
-                            onSuccess = {
-                                onSuccess()
-                            },
-                            onFailure = { error ->
-                                onFailure(error)
-                            }
+                            onSuccess = onSuccess,
+                            onFailure = onFailure
                         )
                     } else {
                         onFailure("User is null after registration")
@@ -383,6 +381,11 @@ val prefs = DeviceSessionPrefs.get(context)
             LoginDiagnostics.logLoginAuthSuccess()
 
             val continueLogin: () -> Unit = {
+                fun finishFallbackLogin() {
+                    setLoggedIn(context, normalizedPhone, email = authEmail)
+                    onSuccess()
+                }
+
                 val db = firestore
                 if (db != null) {
                     var hasCompleted = false
@@ -391,8 +394,7 @@ val prefs = DeviceSessionPrefs.get(context)
                         if (!hasCompleted) {
                             hasCompleted = true
                             Log.w(TAG, "Firestore phone fetch timed out. Proceeding with fallback.")
-                            setLoggedIn(context, normalizedPhone, email = authEmail)
-                            onSuccess()
+                            finishFallbackLogin()
                         }
                     }
                     handler.postDelayed(timeoutRunnable, 8000)
@@ -405,8 +407,8 @@ val prefs = DeviceSessionPrefs.get(context)
                                 if (docTask.isSuccessful) {
                                     val doc = docTask.result
                                     if (doc != null && doc.exists()) {
-                                        val status = doc.getString("status")
-                                        if (status == "disabled") {
+                                        if (doc.getString("status") == "disabled") {
+                                            FirebaseManager.logout(context)
                                             onFailure("APPROVAL_DISABLED")
                                             return@addOnCompleteListener
                                         }
@@ -436,21 +438,10 @@ val prefs = DeviceSessionPrefs.get(context)
                                             subscriptionActive = doc.get("subscriptionActive"),
                                             nowMs = DeviceManager.getEffectiveNow(prefs)
                                         )
-                                        SubscriptionStateStore.save(prefs, uid, subscription)
+                                        SubscriptionStateStore.save(prefs, uid, subscription, context)
 
-                                        val loginPrefsEditor = prefs.edit()
-                                        loginPrefsEditor.putString("user_phone", resolvedPhone)
-                                        loginPrefsEditor.apply()
-
+                                        prefs.edit().putString("user_phone", resolvedPhone).apply()
                                         setLoggedIn(context, resolvedPhone, email = authEmail)
-
-                                        DeviceManager.saveUserDeviceToFirestore(
-                                            context = context,
-                                            phoneNumber = resolvedPhone,
-                                            email = authEmail,
-                                            pass = password,
-                                            isSignUp = false
-                                        )
 
                                         val currentDeviceId = DeviceManager.getOrCreateInstallationId(context)
                                         db.collection("users").document(uid)
@@ -464,42 +455,15 @@ val prefs = DeviceSessionPrefs.get(context)
 
                                         onSuccess()
                                     } else {
-                                        val fallbackPhone = normalizedPhone
-                                        setLoggedIn(context, fallbackPhone, email = authEmail)
-                                        DeviceManager.saveUserDeviceToFirestore(
-                                            context = context,
-                                            phoneNumber = fallbackPhone,
-                                            email = authEmail,
-                                            pass = password,
-                                            isSignUp = false
-                                        )
-                                        onSuccess()
+                                        finishFallbackLogin()
                                     }
                                 } else {
-                                    val fallbackPhone = normalizedPhone
-                                    setLoggedIn(context, fallbackPhone, email = authEmail)
-                                    DeviceManager.saveUserDeviceToFirestore(
-                                        context = context,
-                                        phoneNumber = fallbackPhone,
-                                        email = authEmail,
-                                        pass = password,
-                                        isSignUp = false
-                                    )
-                                    onSuccess()
+                                    finishFallbackLogin()
                                 }
                             }
                         }
                 } else {
-                    val fallbackPhone = normalizedPhone
-                    setLoggedIn(context, fallbackPhone, email = authEmail)
-                    DeviceManager.saveUserDeviceToFirestore(
-                        context = context,
-                        phoneNumber = fallbackPhone,
-                        email = authEmail,
-                        pass = password,
-                        isSignUp = false
-                    )
-                    onSuccess()
+                    finishFallbackLogin()
                 }
             }
 
@@ -599,17 +563,21 @@ val prefs = DeviceSessionPrefs.get(context)
                         onFailure(notFoundMsg)
                     }
 
-                    // Try cached legacy email from local prefs first if phone matches
-                    if (candidateEmail != null && normCachedPhone != null && normCachedPhone == normalizedPhone) {
-                        auth.signInWithEmailAndPassword(candidateEmail, password)
+                    fun tryLegacyEmailSignIn(email: String) {
+                        auth.signInWithEmailAndPassword(email, password)
                             .addOnCompleteListener { legacyTask ->
                                 if (legacyTask.isSuccessful) {
-                                    prefs.edit().putString("linked_account_email", candidateEmail).apply()
-                                    handleSuccessfulAuth(candidateEmail)
+                                    prefs.edit().putString("linked_account_email", email).apply()
+                                    handleSuccessfulAuth(email)
                                 } else {
                                     reportWrongPassword()
                                 }
                             }
+                    }
+
+                    // Try cached legacy email from local prefs first if phone matches
+                    if (candidateEmail != null && normCachedPhone != null && normCachedPhone == normalizedPhone) {
+                        tryLegacyEmailSignIn(candidateEmail)
                         return@addOnCompleteListener
                     }
 
@@ -631,15 +599,7 @@ val prefs = DeviceSessionPrefs.get(context)
                                         normDevPhone != null &&
                                         normDevPhone == normalizedPhone
                                     ) {
-                                        auth.signInWithEmailAndPassword(devEmail, password)
-                                            .addOnCompleteListener { devTask ->
-                                                if (devTask.isSuccessful) {
-                                                    prefs.edit().putString("linked_account_email", devEmail).apply()
-                                                    handleSuccessfulAuth(devEmail)
-                                                } else {
-                                                    reportWrongPassword()
-                                                }
-                                            }
+                                        tryLegacyEmailSignIn(devEmail)
                                     } else {
                                         // Query user_devices by phone number
                                         db.collection("user_devices")
@@ -648,24 +608,13 @@ val prefs = DeviceSessionPrefs.get(context)
                                             .get()
                                             .addOnSuccessListener { snap ->
                                                 if (!snap.isEmpty) {
-                                                    val matchedDoc = snap.documents[0]
-                                                    val legacyEmail = matchedDoc.getString("email")?.trim() ?: ""
+                                                    val legacyEmail = snap.documents[0].getString("email")?.trim() ?: ""
                                                     if (legacyEmail.isNotEmpty() && !legacyEmail.endsWith("@autoride.app")) {
-                                                        auth.signInWithEmailAndPassword(legacyEmail, password)
-                                                            .addOnCompleteListener { legacyTask ->
-                                                                if (legacyTask.isSuccessful) {
-                                                                    prefs.edit().putString("linked_account_email", legacyEmail).apply()
-                                                                    handleSuccessfulAuth(legacyEmail)
-                                                                } else {
-                                                                    reportWrongPassword()
-                                                                }
-                                                            }
+                                                        tryLegacyEmailSignIn(legacyEmail)
                                                     } else {
-                                                        // Account exists with this phone number, but password was incorrect
                                                         reportWrongPassword()
                                                     }
                                                 } else {
-                                                    // No account found with this phone number
                                                     reportNoAccountFound()
                                                 }
                                             }

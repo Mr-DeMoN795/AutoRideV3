@@ -2,12 +2,14 @@ package com.example
 
 import android.app.Application
 import com.example.service.SimulationRemovalMigration
+import com.example.service.SubscriptionReminderScheduler
 import com.example.settings.RejectSettings
 
 class MyApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        SubscriptionReminderScheduler.registerAppContext(this)
 
         // Remove all legacy simulated-account state (simulated login, simulated
         // UIDs, placeholder phones). Idempotent — safe to run on every process

@@ -1334,7 +1334,7 @@ class PetraActionExecutionTest {
         dispatchedGesture!!.getStroke(0).path.computeBounds(boundsF, true)
         assertEquals(400f, boundsF.centerX(), 0.1f)
         assertEquals(600f, boundsF.centerY(), 0.1f)
-        assertEquals(50L, dispatchedGesture!!.getStroke(0).duration)
+        assertEquals(20L, dispatchedGesture!!.getStroke(0).duration)
     }
 
     @Test
